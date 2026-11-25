@@ -1,0 +1,12 @@
+from decimal import Decimal
+
+from pydantic import BaseModel
+
+
+class ProductContract(BaseModel):
+    """A product as the bot and the notifications show it."""
+
+    store: str
+    name: str
+    url: str
+    price: Decimal

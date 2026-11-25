@@ -1,0 +1,8 @@
+from src.persistency.models import Product
+from src.use_cases.products.product_contract import ProductContract
+
+
+def to_product_contract(product: Product) -> ProductContract:
+    return ProductContract(
+        store=product.store, name=product.name, url=product.url, price=product.price
+    )

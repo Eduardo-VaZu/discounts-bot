@@ -1,0 +1,35 @@
+{
+  "project": "descuentos",
+  "folders": {
+    "backend": {
+      "title": "FastAPI plus a scraping worker with a Telegram bot (httpx, selectolax, Playwright, aiogram), with uv",
+      "service": "backend",
+      "checks": [
+        "lint",
+        "typecheck",
+        "test-unit"
+      ],
+      "tests": {
+        "source": "src/",
+        "extensions": [
+          ".py"
+        ],
+        "isTest": [
+          "test_*.py"
+        ],
+        "beside": [
+          "tests/test_{stem}.py"
+        ],
+        "runFile": "pytest {file}"
+      },
+      "migrationTriggers": [
+        "src/persistency/models/**/*.py"
+      ],
+      "generated": [],
+      "install": {
+        "pattern": "\\b(?:uv\\s+(?:add|remove|sync|lock|pip)|pip3?\\s+install|poetry\\s+(?:add|install|lock))\\b",
+        "target": "add-backend"
+      }
+    }
+  }
+}

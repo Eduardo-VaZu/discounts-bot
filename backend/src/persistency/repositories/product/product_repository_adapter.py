@@ -1,0 +1,24 @@
+from sqlmodel import col, select
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from src.persistency.models import Product
+from src.persistency.repositories.base_repository_adapter import BaseRepositoryAdapter
+from src.persistency.repositories.product.product_repository import ProductRepository
+
+
+class ProductRepositoryAdapter(BaseRepositoryAdapter[Product], ProductRepository):
+    def __init__(self, session: AsyncSession) -> None:
+        super().__init__(session, Product)
+
+    async def find_by_store_and_sku(self, store: str, sku: str) -> Product | None:
+        statement = select(Product).where(Product.store == store, Product.sku == sku)
+        return (await self._session.exec(statement)).first()
+
+    async def search(self, text: str, limit: int) -> list[Product]:
+        statement = (
+            select(Product)
+            .where(col(Product.name).icontains(text))
+            .order_by(col(Product.price))
+            .limit(limit)
+        )
+        return list((await self._session.exec(statement)).all())

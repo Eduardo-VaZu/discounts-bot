@@ -1,0 +1,166 @@
+# Everything runs here, through make. Values come from the root .env: required ones are
+# written ${VAR:?...}, so a missing key stops `up` naming it instead of starting half-configured.
+name: descuentos
+
+services:
+  database:
+    image: postgres:19-alpine
+    environment:
+      POSTGRES_USER: ${DB_USER:?set DB_USER in .env}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      POSTGRES_DB: ${DB_NAME:?set DB_NAME in .env}
+    ports:
+      - "${DB_PORT:-5433}:5432"
+    volumes:
+      # Postgres 18+ keeps its data under /var/lib/postgresql/<major>/: mount the parent.
+      - database-data:/var/lib/postgresql
+      - ./docker/database:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 30s
+      start_interval: 1s
+
+  # A web client for the database. Bound to localhost only: anyone who reaches it can log in
+  # and open the database. The server is preloaded; its password is DB_PASSWORD, asked once.
+  pgadmin:
+    image: dpage/pgadmin4:9.19
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${PGADMIN_EMAIL:?set PGADMIN_EMAIL in .env}
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:?set PGADMIN_PASSWORD in .env}
+      PGADMIN_DISABLE_POSTFIX: "true"
+      PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED: "False"
+    ports:
+      - "127.0.0.1:${PGADMIN_PORT:-5050}:80"
+    configs:
+      - source: pgadmin-servers
+        target: /pgadmin4/servers.json
+    volumes:
+      - pgadmin-data:/var/lib/pgadmin
+    depends_on:
+      database:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:80/misc/ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 60s
+      start_interval: 1s
+
+  # One-shot: applies the pending migrations, then exits; the backend waits for it.
+  migrations:
+    build:
+      context: ./backend
+      target: dev
+    command: ["alembic", "upgrade", "head"]
+    environment: &backend-env
+      DATABASE_URL: postgresql+psycopg://${DB_USER:?set DB_USER in .env}:${DB_PASSWORD:?set DB_PASSWORD in .env}@database:5432/${DB_NAME:?set DB_NAME in .env}
+      TEST_DATABASE_URL: postgresql+psycopg://${DB_USER:?set DB_USER in .env}:${DB_PASSWORD:?set DB_PASSWORD in .env}@database:5432/${DB_NAME:?set DB_NAME in .env}_test
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    # Mounted so `up` applies the migrations on disk, not the ones frozen in the image.
+    volumes: &backend-volumes
+      - ./backend/src:/app/src
+      - ./backend/tests:/app/tests
+    depends_on:
+      database:
+        condition: service_healthy
+    restart: "no"
+
+  backend:
+    build:
+      context: ./backend
+      target: dev
+    environment: *backend-env
+    volumes: *backend-volumes
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    # Healthy once /health answers 2xx: the app is up and reaches the database.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 30s
+      start_interval: 1s
+    depends_on:
+      database:
+        condition: service_healthy
+      migrations:
+        condition: service_completed_successfully
+
+  # For make lock / make add-backend: uv with the whole folder mounted, no lockfile needed yet.
+  backend-tools:
+    build:
+      context: ./backend
+      target: tools
+    profiles: [tools]
+    volumes:
+      - ./backend:/app
+
+  # The scraping rounds and the Telegram bot, in one process with no HTTP port.
+  worker:
+    build:
+      context: ./backend
+      target: dev
+    command: ["python", "-m", "src.worker"]
+    environment:
+      <<: *backend-env
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_IDS: ${TELEGRAM_CHAT_IDS:-[]}
+      SCRAPE_INTERVAL_MINUTES: ${SCRAPE_INTERVAL_MINUTES:-60}
+      BROWSER_WS_ENDPOINT: ws://browser:3000/
+    volumes: *backend-volumes
+    # Healthy while the worker's loop keeps touching its heartbeat file (every 30 s).
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, sys, time; sys.exit(time.time() - os.path.getmtime('/tmp/worker-heartbeat') > 90)"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 30s
+      start_interval: 1s
+    depends_on:
+      database:
+        condition: service_healthy
+      migrations:
+        condition: service_completed_successfully
+      browser:
+        condition: service_healthy
+
+  # A real Chromium for the stores that need JavaScript or turn plain HTTP away; the worker
+  # connects to it over WebSocket, so the backend image carries no browser.
+  browser:
+    image: mcr.microsoft.com/playwright:v1.65.1-noble
+    init: true
+    user: pwuser
+    working_dir: /home/pwuser
+    command: ["/bin/sh", "-c", "npx -y playwright@1.65.1 run-server --port 3000 --host 0.0.0.0"]
+    # Healthy once the server accepts connections on its port.
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('net').connect(3000, '127.0.0.1').on('connect', () => process.exit(0)).on('error', () => process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 120s
+      start_interval: 1s
+
+  # For make bmad: Node with the whole project mounted, to run the BMad Method installer.
+  bmad:
+    image: node:lts-slim
+    profiles: [tools]
+    working_dir: /work
+    volumes:
+      - .:/work
+
+# pgAdmin reads servers.json only the first time it starts with an empty volume.
+configs:
+  pgadmin-servers:
+    content: |
+      {"Servers": {"1": {"Name": "descuentos", "Group": "Servers", "Host": "database", "Port": 5432,
+        "MaintenanceDB": "${DB_NAME:?set DB_NAME in .env}", "Username": "${DB_USER:?set DB_USER in .env}", "SSLMode": "prefer"}}}
+
+volumes:
+  database-data:
+  pgadmin-data:
