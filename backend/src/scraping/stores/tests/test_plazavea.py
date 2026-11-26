@@ -73,13 +73,13 @@ async def test_a_discounted_product_keeps_both_prices_and_its_deepest_category()
     assert found[0].url == "https://www.plazavea.com.pe/gaseosa-1/p"
 
 
-async def test_a_space_in_the_link_is_encoded_so_the_link_works() -> None:
+async def test_a_no_break_space_in_the_link_is_encoded_so_the_link_works() -> None:
     spaced = product("1", 9, 10)
-    spaced["link"] = "https://www.plazavea.com.pe/pack-gaseosa-hey-fit soda-lata/p"
+    spaced["link"] = "https://www.plazavea.com.pe/hey-fit\u00a0soda-lata/p"  # a no-break space
 
     found = await scrape({"C:/2/": [spaced]})
 
-    assert found[0].url == "https://www.plazavea.com.pe/pack-gaseosa-hey-fit%20soda-lata/p"
+    assert found[0].url == "https://www.plazavea.com.pe/hey-fit%C2%A0soda-lata/p"
 
 
 async def test_a_product_without_discount_is_still_returned() -> None:
