@@ -30,6 +30,7 @@ class SyncProductsHandler(Handler[SyncProductsCommand, list[PriceChange]]):
                 old_price = product.price
                 product.name, product.url, product.price = scraped.name, scraped.url, scraped.price
                 product.category, product.list_price = scraped.category, scraped.list_price
+                product.image_url = scraped.image_url
                 product.updated_at = now
                 await repositories.products.save(product)
                 if old_price != scraped.price:

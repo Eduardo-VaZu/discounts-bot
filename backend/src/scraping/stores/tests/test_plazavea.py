@@ -27,6 +27,7 @@ def product(product_id: str, price: float, list_price: float, available: bool = 
         "items": [
             {
                 "itemId": f"item-{product_id}",
+                "images": [{"imageUrl": f"https://img.example.com/{product_id}.jpg?v=1"}],
                 "sellers": [
                     {
                         "commertialOffer": {
@@ -80,6 +81,21 @@ async def test_a_no_break_space_in_the_link_is_encoded_so_the_link_works() -> No
     found = await scrape({"C:/2/": [spaced]})
 
     assert found[0].url == "https://www.plazavea.com.pe/hey-fit%C2%A0soda-lata/p"
+
+
+async def test_the_first_image_of_the_product_is_kept() -> None:
+    found = await scrape({"C:/2/": [product("1", 9, 10)]})
+
+    assert found[0].image_url == "https://img.example.com/1.jpg?v=1"
+
+
+async def test_a_product_without_image_is_still_returned() -> None:
+    bare = product("1", 9, 10)
+    bare["items"][0]["images"] = []
+
+    found = await scrape({"C:/2/": [bare]})
+
+    assert [(p.sku, p.image_url) for p in found] == [("1", None)]
 
 
 async def test_a_product_without_discount_is_still_returned() -> None:

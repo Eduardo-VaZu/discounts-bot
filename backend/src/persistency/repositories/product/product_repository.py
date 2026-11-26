@@ -16,3 +16,8 @@ class ProductRepository(BaseRepository[Product]):
     async def search_discounted(self, category: str, limit: int) -> list[Product]:
         """Products below their regular price whose category path contains the text, ignoring
         case, biggest percentage off first."""
+
+    @abstractmethod
+    async def count_offers_by_department(self) -> list[tuple[str, int]]:
+        """Each department (the first part of the category path) with its discounted products,
+        by name. A department with no offer is not listed."""

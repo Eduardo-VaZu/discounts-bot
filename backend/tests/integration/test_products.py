@@ -10,10 +10,12 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from src.config import get_engine
 from src.persistency.models import Product
 from src.use_cases.products.dependencies import (
+    list_categories_handler,
     search_discounted_products_handler,
     search_products_handler,
     sync_products_handler,
 )
+from src.use_cases.products.list_categories import ListCategoriesQuery
 from src.use_cases.products.search_discounted_products import SearchDiscountedProductsQuery
 from src.use_cases.products.search_products import SearchProductsQuery
 from src.use_cases.products.sync_products import ScrapedProduct, SyncProductsCommand
@@ -24,6 +26,7 @@ def scraped(
     name: str = "Televisor 55",
     list_price: str | None = None,
     category: str = "Tecnologia/Televisores",
+    image_url: str | None = None,
 ) -> ScrapedProduct:
     return ScrapedProduct(
         store="tienda",
@@ -33,6 +36,7 @@ def scraped(
         category=category,
         price=Decimal(price),
         list_price=Decimal(list_price or price),
+        image_url=image_url,
     )
 
 
@@ -142,3 +146,33 @@ async def test_a_product_that_loses_its_discount_leaves_the_offers(session: Asyn
     await handler.handle(SyncProductsCommand([scraped("100", list_price="100")]))
 
     assert await offers(session, "televisores") == []
+
+
+async def test_offers_carry_the_image_and_follow_it_when_it_changes(session: AsyncSession) -> None:
+    handler = sync_products_handler(session)
+    await handler.handle(SyncProductsCommand([scraped("90", list_price="100", image_url="a.jpg")]))
+    await handler.handle(SyncProductsCommand([scraped("90", list_price="100", image_url="b.jpg")]))
+
+    found = await search_discounted_products_handler(session).handle(
+        SearchDiscountedProductsQuery("televisores")
+    )
+
+    assert [p.image_url for p in found] == ["b.jpg"]
+
+
+async def test_categories_count_the_offers_of_each_department(session: AsyncSession) -> None:
+    await sync_products_handler(session).handle(
+        SyncProductsCommand(
+            [
+                scraped("90", "A", list_price="100", category="Bebidas/Gaseosas"),
+                scraped("5", "B", list_price="10", category="Bebidas/Aguas"),
+                scraped("100", "C", category="Bebidas/Jugos"),
+                scraped("5", "D", list_price="10", category="Packs/Gaseosas"),
+                scraped("100", "E", category="Limpieza/Detergentes"),
+            ]
+        )
+    )
+
+    found = await list_categories_handler(session).handle(ListCategoriesQuery())
+
+    assert [(c.name, c.offers) for c in found] == [("Bebidas", 2), ("Packs", 1)]

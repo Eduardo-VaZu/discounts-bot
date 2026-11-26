@@ -1,4 +1,4 @@
-from sqlmodel import col, select
+from sqlmodel import col, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.persistency.models import Product
@@ -35,3 +35,13 @@ class ProductRepositoryAdapter(BaseRepositoryAdapter[Product], ProductRepository
             .limit(limit)
         )
         return list((await self._session.exec(statement)).all())
+
+    async def count_offers_by_department(self) -> list[tuple[str, int]]:
+        department = func.split_part(col(Product.category), "/", 1)
+        statement = (
+            select(department, func.count())
+            .where(col(Product.list_price) > col(Product.price), col(Product.category) != "")
+            .group_by(department)
+            .order_by(department)
+        )
+        return [(name, count) for name, count in (await self._session.exec(statement)).all()]

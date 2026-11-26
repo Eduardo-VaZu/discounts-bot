@@ -17,12 +17,14 @@ from src.notifications.log_notifier_adapter import LogNotifierAdapter
 from src.notifications.telegram_notifier_adapter import TelegramNotifierAdapter
 from src.scraping import new_http_client, scrape_all
 from src.scraping.stores import STORES
-from src.use_cases.products import ProductContract
+from src.use_cases.products import CategoryContract, ProductContract
 from src.use_cases.products.dependencies import (
+    list_categories_handler,
     search_discounted_products_handler,
     search_products_handler,
     sync_products_handler,
 )
+from src.use_cases.products.list_categories import ListCategoriesQuery
 from src.use_cases.products.search_discounted_products import SearchDiscountedProductsQuery
 from src.use_cases.products.search_products import SearchProductsQuery
 from src.use_cases.products.sync_products import SyncProductsCommand
@@ -77,6 +79,11 @@ async def search_discounted_products(query: SearchDiscountedProductsQuery) -> li
         return await search_discounted_products_handler(session).handle(query)
 
 
+async def list_categories(query: ListCategoriesQuery) -> list[CategoryContract]:
+    async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+        return await list_categories_handler(session).handle(query)
+
+
 async def main() -> None:
     settings = get_settings()
     logging.basicConfig(level=settings.log_level.upper())
@@ -89,7 +96,9 @@ async def main() -> None:
         return
     bot = Bot(settings.telegram_bot_token)
     dispatcher = Dispatcher(
-        search_products=search_products, search_discounted_products=search_discounted_products
+        search_products=search_products,
+        search_discounted_products=search_discounted_products,
+        list_categories=list_categories,
     )
     dispatcher.include_router(router)
     notifier = TelegramNotifierAdapter(bot, settings.telegram_chat_ids)
