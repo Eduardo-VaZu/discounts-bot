@@ -1,0 +1,143 @@
+from decimal import Decimal
+from typing import Any
+
+from httpx import AsyncClient, MockTransport, Request, Response
+
+from src.scraping.stores.plazavea import PlazaVeaScraper
+
+TREE: list[dict[str, Any]] = [
+    {
+        "id": 2,
+        "name": "Bebidas",
+        "children": [
+            {"id": 7, "name": "Gaseosas", "children": []},
+            {"id": 8, "name": "Aguas", "children": []},
+        ],
+    },
+    {"id": 3, "name": "Despensa", "children": []},
+]
+
+
+def product(product_id: str, price: float, list_price: float, available: bool = True) -> Any:
+    return {
+        "productId": product_id,
+        "productName": f"Gaseosa {product_id}",
+        "link": f"https://www.plazavea.com.pe/gaseosa-{product_id}/p",
+        "categories": ["/Bebidas/Gaseosas/Personales/", "/Bebidas/Gaseosas/", "/Bebidas/"],
+        "items": [
+            {
+                "itemId": f"item-{product_id}",
+                "sellers": [
+                    {
+                        "commertialOffer": {
+                            "Price": price,
+                            "ListPrice": list_price,
+                            "IsAvailable": available,
+                        }
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def store_api(pages: dict[str, list[Any]], totals: dict[str, int] | None = None) -> MockTransport:
+    """The VTEX API: `pages` maps a category filter (`C:/2/7/`) to what that category holds."""
+
+    def answer(request: Request) -> Response:
+        if "category/tree" in request.url.path:
+            return Response(200, json=TREE)
+        found = pages.get(request.url.params["fq"], [])
+        start = int(request.url.params["_from"])
+        total = (totals or {}).get(request.url.params["fq"], len(found))
+        return Response(
+            206,
+            json=found[start : start + 50],
+            headers={"resources": f"{start}-{start + 49}/{total}"},
+        )
+
+    return MockTransport(answer)
+
+
+async def scrape(pages: dict[str, list[Any]], totals: dict[str, int] | None = None) -> Any:
+    async with AsyncClient(transport=store_api(pages, totals)) as http:
+        return await PlazaVeaScraper(pause_seconds=0).scrape(http)
+
+
+async def test_a_discounted_product_keeps_both_prices_and_its_deepest_category() -> None:
+    found = await scrape({"C:/2/": [product("1", 9.5, 10)]})
+
+    assert [(p.store, p.sku, p.price, p.list_price, p.category) for p in found] == [
+        ("plazavea", "1", Decimal("9.5"), Decimal(10), "Bebidas/Gaseosas/Personales")
+    ]
+    assert found[0].url == "https://www.plazavea.com.pe/gaseosa-1/p"
+
+
+async def test_a_space_in_the_link_is_encoded_so_the_link_works() -> None:
+    spaced = product("1", 9, 10)
+    spaced["link"] = "https://www.plazavea.com.pe/pack-gaseosa-hey-fit soda-lata/p"
+
+    found = await scrape({"C:/2/": [spaced]})
+
+    assert found[0].url == "https://www.plazavea.com.pe/pack-gaseosa-hey-fit%20soda-lata/p"
+
+
+async def test_a_product_without_discount_is_still_returned() -> None:
+    found = await scrape({"C:/2/": [product("1", 10, 10)]})
+
+    assert [(p.price, p.list_price) for p in found] == [(Decimal(10), Decimal(10))]
+
+
+async def test_a_list_price_below_the_price_is_read_as_no_discount() -> None:
+    found = await scrape({"C:/2/": [product("1", 10, 0)]})
+
+    assert [(p.price, p.list_price) for p in found] == [(Decimal(10), Decimal(10))]
+
+
+async def test_an_unavailable_product_is_skipped() -> None:
+    found = await scrape({"C:/2/": [product("1", 10, 12, available=False), product("2", 5, 6)]})
+
+    assert [p.sku for p in found] == ["2"]
+
+
+async def test_a_product_with_a_zero_price_is_skipped() -> None:
+    assert await scrape({"C:/2/": [product("1", 0, 0)]}) == []
+
+
+async def test_a_product_in_two_categories_is_returned_once() -> None:
+    both = [product("1", 9, 10)]
+
+    found = await scrape({"C:/2/": both, "C:/3/": both})
+
+    assert [p.sku for p in found] == ["1"]
+
+
+async def test_a_category_of_many_pages_is_read_to_the_end() -> None:
+    many = [product(str(n), 9, 10) for n in range(120)]
+
+    found = await scrape({"C:/2/": many})
+
+    assert len(found) == 120
+
+
+async def test_a_category_over_the_query_limit_is_read_through_its_children() -> None:
+    found = await scrape(
+        {"C:/2/": [product("top", 9, 10)], "C:/2/7/": [product("1", 9, 10)]},
+        totals={"C:/2/": 3000},
+    )
+
+    assert sorted(p.sku for p in found) == ["1"]
+
+
+async def test_a_failing_category_does_not_lose_the_others() -> None:
+    def answer(request: Request) -> Response:
+        if "category/tree" in request.url.path:
+            return Response(200, json=TREE)
+        if request.url.params["fq"] == "C:/2/":
+            return Response(500)
+        return Response(206, json=[product("1", 9, 10)], headers={"resources": "0-49/1"})
+
+    async with AsyncClient(transport=MockTransport(answer)) as http:
+        found = await PlazaVeaScraper(pause_seconds=0).scrape(http)
+
+    assert [p.sku for p in found] == ["1"]

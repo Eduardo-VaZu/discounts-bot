@@ -22,3 +22,16 @@ class ProductRepositoryAdapter(BaseRepositoryAdapter[Product], ProductRepository
             .limit(limit)
         )
         return list((await self._session.exec(statement)).all())
+
+    async def search_discounted(self, category: str, limit: int) -> list[Product]:
+        percentage_off = (col(Product.list_price) - col(Product.price)) / col(Product.list_price)
+        statement = (
+            select(Product)
+            .where(
+                col(Product.category).icontains(category),
+                col(Product.list_price) > col(Product.price),
+            )
+            .order_by(percentage_off.desc())
+            .limit(limit)
+        )
+        return list((await self._session.exec(statement)).all())

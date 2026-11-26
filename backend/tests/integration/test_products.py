@@ -9,14 +9,30 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.config import get_engine
 from src.persistency.models import Product
-from src.use_cases.products.dependencies import search_products_handler, sync_products_handler
+from src.use_cases.products.dependencies import (
+    search_discounted_products_handler,
+    search_products_handler,
+    sync_products_handler,
+)
+from src.use_cases.products.search_discounted_products import SearchDiscountedProductsQuery
 from src.use_cases.products.search_products import SearchProductsQuery
 from src.use_cases.products.sync_products import ScrapedProduct, SyncProductsCommand
 
 
-def scraped(price: str, name: str = "Televisor 55") -> ScrapedProduct:
+def scraped(
+    price: str,
+    name: str = "Televisor 55",
+    list_price: str | None = None,
+    category: str = "Tecnologia/Televisores",
+) -> ScrapedProduct:
     return ScrapedProduct(
-        store="tienda", sku=name, name=name, url="https://example.com/p", price=Decimal(price)
+        store="tienda",
+        sku=name,
+        name=name,
+        url="https://example.com/p",
+        category=category,
+        price=Decimal(price),
+        list_price=Decimal(list_price or price),
     )
 
 
@@ -59,3 +75,70 @@ async def test_search_matches_part_of_the_name_ignoring_case(session: AsyncSessi
     found = await search_products_handler(session).handle(SearchProductsQuery("LAVA"))
 
     assert [p.name for p in found] == ["Lavadora"]
+
+
+async def offers(session: AsyncSession, category: str, limit: int = 10) -> list[str]:
+    found = await search_discounted_products_handler(session).handle(
+        SearchDiscountedProductsQuery(category, limit)
+    )
+    return [p.name for p in found]
+
+
+async def test_offers_list_only_discounted_products_of_the_category(session: AsyncSession) -> None:
+    await sync_products_handler(session).handle(
+        SyncProductsCommand(
+            [
+                scraped("90", name="En oferta", list_price="100"),
+                scraped("100", name="Sin descuento"),
+                scraped("5", name="Otra categoria", list_price="10", category="Bebidas/Gaseosas"),
+            ]
+        )
+    )
+
+    assert await offers(session, "televisores") == ["En oferta"]
+
+
+async def test_offers_match_any_level_of_the_category_path(session: AsyncSession) -> None:
+    await sync_products_handler(session).handle(
+        SyncProductsCommand(
+            [scraped("5", "Inca Kola", list_price="10", category="Bebidas/Gaseosas/Personales")]
+        )
+    )
+
+    assert await offers(session, "BEBIDAS") == ["Inca Kola"]
+    assert await offers(session, "gaseosas") == ["Inca Kola"]
+
+
+async def test_offers_come_biggest_percentage_off_first(session: AsyncSession) -> None:
+    await sync_products_handler(session).handle(
+        SyncProductsCommand(
+            [
+                scraped("90", name="Diez por ciento", list_price="100"),
+                scraped("50", name="Cincuenta por ciento", list_price="100"),
+                scraped("9", name="Veinte por ciento", list_price="11.25"),
+            ]
+        )
+    )
+
+    assert await offers(session, "televisores") == [
+        "Cincuenta por ciento",
+        "Veinte por ciento",
+        "Diez por ciento",
+    ]
+
+
+async def test_offers_stop_at_the_limit(session: AsyncSession) -> None:
+    await sync_products_handler(session).handle(
+        SyncProductsCommand([scraped("5", name=f"P{n}", list_price="10") for n in range(3)])
+    )
+
+    assert len(await offers(session, "televisores", limit=2)) == 2
+
+
+async def test_a_product_that_loses_its_discount_leaves_the_offers(session: AsyncSession) -> None:
+    handler = sync_products_handler(session)
+    await handler.handle(SyncProductsCommand([scraped("90", list_price="100")]))
+
+    await handler.handle(SyncProductsCommand([scraped("100", list_price="100")]))
+
+    assert await offers(session, "televisores") == []

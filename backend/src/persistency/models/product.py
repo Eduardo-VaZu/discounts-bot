@@ -16,5 +16,7 @@ class Product(SQLModel, table=True):
     sku: str = Field(max_length=100)
     name: str = Field(max_length=500)
     url: str = Field(max_length=2000)
+    category: str = Field(max_length=300)
     price: Decimal = Field(max_digits=12, decimal_places=2)
+    list_price: Decimal = Field(max_digits=12, decimal_places=2)
     updated_at: datetime = Field(sa_type=DateTime(timezone=True))

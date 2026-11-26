@@ -3,6 +3,7 @@
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.persistency.dependencies import product_repository, unit_of_work
+from src.use_cases.products.search_discounted_products import SearchDiscountedProductsHandler
 from src.use_cases.products.search_products import SearchProductsHandler
 from src.use_cases.products.sync_products import SyncProductsHandler
 
@@ -13,3 +14,7 @@ def sync_products_handler(session: AsyncSession) -> SyncProductsHandler:
 
 def search_products_handler(session: AsyncSession) -> SearchProductsHandler:
     return SearchProductsHandler(product_repository(session))
+
+
+def search_discounted_products_handler(session: AsyncSession) -> SearchDiscountedProductsHandler:
+    return SearchDiscountedProductsHandler(product_repository(session))

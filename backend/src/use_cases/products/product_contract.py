@@ -10,3 +10,4 @@ class ProductContract(BaseModel):
     name: str
     url: str
     price: Decimal
+    list_price: Decimal

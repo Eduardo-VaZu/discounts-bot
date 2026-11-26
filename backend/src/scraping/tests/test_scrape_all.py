@@ -15,7 +15,13 @@ class WorkingStore(StoreScraper):
     async def scrape(self, http: AsyncClient) -> list[ScrapedProduct]:
         return [
             ScrapedProduct(
-                store=self.name, sku="1", name="TV", url="https://example.com/1", price=Decimal(10)
+                store=self.name,
+                sku="1",
+                name="TV",
+                url="https://example.com/1",
+                category="Tecnologia",
+                price=Decimal(10),
+                list_price=Decimal(10),
             )
         ]
 

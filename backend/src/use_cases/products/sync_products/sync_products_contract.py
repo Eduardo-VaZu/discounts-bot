@@ -15,7 +15,10 @@ class ScrapedProduct(BaseModel):
     sku: str = Field(min_length=1, max_length=100)
     name: str = Field(min_length=1, max_length=500)
     url: str = Field(min_length=1, max_length=2000)
+    category: str = Field(min_length=1, max_length=300)
     price: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
+    # The price before the discount: equal to price when there is none.
+    list_price: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
 
 
 class PriceChange(BaseModel):
