@@ -176,3 +176,21 @@ async def test_categories_count_the_offers_of_each_department(session: AsyncSess
     found = await list_categories_handler(session).handle(ListCategoriesQuery())
 
     assert [(c.name, c.offers) for c in found] == [("Bebidas", 2), ("Packs", 1)]
+
+
+async def test_an_empty_category_reads_the_offers_of_every_category(session: AsyncSession) -> None:
+    await sync_products_handler(session).handle(
+        SyncProductsCommand(
+            [
+                scraped("90", name="A", list_price="100", category="Bebidas/Aguas"),
+                scraped("50", name="B", list_price="100", category="Lacteos/Leches"),
+                scraped("100", name="C"),
+            ]
+        )
+    )
+
+    found = await search_discounted_products_handler(session).handle(
+        SearchDiscountedProductsQuery(category="", limit=100)
+    )
+
+    assert [p.name for p in found] == ["B", "A"]

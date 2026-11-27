@@ -3,19 +3,27 @@
 from collections.abc import Sequence
 from html import escape
 
-from src.use_cases.products import CategoryContract, ProductContract
+from src.use_cases.products import ProductContract
 from src.use_cases.products.sync_products import PriceChange
 
 
-def start_text(chat_id: int) -> str:
+def start_text() -> str:
     return (
-        f"Hola. El id de este chat es {chat_id}: agrégalo a TELEGRAM_CHAT_IDS para recibir "
-        "los cambios de precio.\n"
+        "Hola. Te avisaré cuando cambie el precio de un producto; /stop para dejar de recibirlos.\n"
         "/tiendas: las tiendas que reviso\n"
         "/buscar <texto>: buscar un producto\n"
         "/ofertas <categoría>: los productos en descuento de una categoría\n"
-        "/categorias: las categorías que tienen ofertas"
+        "/categorias: elige una categoría y mira sus ofertas\n"
+        "/excel [categoría]: las ofertas en una hoja de Excel"
     )
+
+
+def no_offers_saved_text() -> str:
+    return "Todavía no hay ofertas guardadas."
+
+
+def stop_text() -> str:
+    return "Listo, ya no recibirás avisos de precio. Con /start los activas de nuevo."
 
 
 def stores_text(names: Sequence[str]) -> str:
@@ -34,15 +42,8 @@ def products_text(products: Sequence[ProductContract]) -> str:
     return "\n".join(f"{p.store}: {p.name} — S/ {p.price}\n{p.url}" for p in products)
 
 
-def categories_text(categories: Sequence[CategoryContract]) -> str:
-    if not categories:
-        return "Todavía no hay ofertas guardadas."
-    lines = [f"{c.name} ({c.offers})" for c in categories]
-    return (
-        "Categorías con ofertas:\n"
-        + "\n".join(lines)
-        + "\n\nUsa /ofertas <categoría>, por ejemplo /ofertas bebidas"
-    )
+def categories_prompt_text() -> str:
+    return "Elige una categoría para ver sus ofertas:"
 
 
 def offers_usage_text() -> str:
@@ -53,11 +54,11 @@ def offers_text(products: Sequence[ProductContract]) -> str:
     """Telegram HTML: send it with ParseMode.HTML. The name comes from a store, so it is escaped."""
     if not products:
         return "No encontré ofertas en esa categoría."
-    return "\n\n".join(offer_caption(p) for p in products)
+    return "\n\n".join(offer_block(p) for p in products)
 
 
-def offer_caption(product: ProductContract) -> str:
-    """One offer as Telegram HTML: the text of /ofertas and the caption of its photo."""
+def offer_block(product: ProductContract) -> str:
+    """One offer as Telegram HTML: a block of the /ofertas text."""
     percent_off = round((product.list_price - product.price) / product.list_price * 100)
     link = f'<a href="{escape(product.url)}">{escape(product.store)}</a>'
     prices = f"S/ {product.price} <s>S/ {product.list_price}</s>"

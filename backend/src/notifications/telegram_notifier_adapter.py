@@ -1,8 +1,8 @@
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError
 
 from src.notifications.notifier import Notifier
 
@@ -10,14 +10,24 @@ logger = logging.getLogger(__name__)
 
 
 class TelegramNotifierAdapter(Notifier):
-    def __init__(self, bot: Bot, chat_ids: Sequence[int]) -> None:
+    def __init__(
+        self,
+        bot: Bot,
+        list_chats: Callable[[], Awaitable[list[int]]],
+        forget_chat: Callable[[int], Awaitable[None]],
+    ) -> None:
         self._bot = bot
-        self._chat_ids = chat_ids
+        self._list_chats = list_chats
+        self._forget_chat = forget_chat
 
     async def notify(self, text: str) -> None:
-        for chat_id in self._chat_ids:
-            # One chat that blocked the bot never keeps the message from the others.
+        for chat_id in await self._list_chats():
+            # One chat that fails never keeps the message from the others.
             try:
                 await self._bot.send_message(chat_id, text)
+            except TelegramForbiddenError:
+                # The user blocked the bot or left the chat: they will not get any message.
+                logger.info("chat %s blocked the bot, it is unsubscribed", chat_id)
+                await self._forget_chat(chat_id)
             except TelegramAPIError:
                 logger.exception("could not notify chat %s", chat_id)

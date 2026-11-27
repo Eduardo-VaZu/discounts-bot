@@ -6,6 +6,7 @@ def to_product_contract(product: Product) -> ProductContract:
     return ProductContract(
         store=product.store,
         name=product.name,
+        category=product.category,
         url=product.url,
         price=product.price,
         list_price=product.list_price,

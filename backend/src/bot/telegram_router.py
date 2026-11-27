@@ -1,30 +1,37 @@
 """The bot's commands. An edge, like a router: it reads the message, calls a use case and
 answers with a text from messages.py."""
 
-import logging
-from collections.abc import Awaitable, Callable, Sequence
+import asyncio
+import re
+from collections.abc import Awaitable, Callable
 
 from aiogram import Router
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import LinkPreviewOptions, Message
+from aiogram.types import BufferedInputFile, CallbackQuery, LinkPreviewOptions, Message
 
+from src.bot.allowed_chat import allowed_chat
+from src.bot.category_callbacks import ShowExcel, ShowOffers
+from src.bot.keyboards import categories_keyboard, excel_keyboard
 from src.bot.messages import (
-    categories_text,
-    offer_caption,
+    categories_prompt_text,
+    no_offers_saved_text,
     offers_text,
     offers_usage_text,
     products_text,
     search_usage_text,
     start_text,
+    stop_text,
     stores_text,
 )
+from src.bot.offers_workbook import offers_workbook
 from src.scraping.stores import STORES
 from src.use_cases.products import CategoryContract, ProductContract
 from src.use_cases.products.list_categories import ListCategoriesQuery
 from src.use_cases.products.search_discounted_products import SearchDiscountedProductsQuery
 from src.use_cases.products.search_products import SearchProductsQuery
+from src.use_cases.subscribers.subscribe_chat import SubscribeChatCommand
+from src.use_cases.subscribers.unsubscribe_chat import UnsubscribeChatCommand
 
 # Given by the worker to the dispatcher; aiogram passes it to a handler by its name.
 type SearchProducts = Callable[[SearchProductsQuery], Awaitable[list[ProductContract]]]
@@ -33,14 +40,27 @@ type SearchDiscountedProducts = Callable[
 ]
 
 type ListCategories = Callable[[ListCategoriesQuery], Awaitable[list[CategoryContract]]]
+type SubscribeChat = Callable[[SubscribeChatCommand], Awaitable[None]]
+type UnsubscribeChat = Callable[[UnsubscribeChatCommand], Awaitable[None]]
 
-logger = logging.getLogger(__name__)
+# A sheet is never cut short, but a query needs a number: far above any store's catalog.
+EXCEL_MAX_OFFERS = 100_000
+
 router = Router()
+router.message.filter(allowed_chat)
+router.callback_query.filter(allowed_chat)
 
 
 @router.message(CommandStart())
-async def start(message: Message) -> None:
-    await message.answer(start_text(message.chat.id))
+async def start(message: Message, subscribe_chat: SubscribeChat) -> None:
+    await subscribe_chat(SubscribeChatCommand(chat_id=message.chat.id))
+    await message.answer(start_text())
+
+
+@router.message(Command("stop"))
+async def stop(message: Message, unsubscribe_chat: UnsubscribeChat) -> None:
+    await unsubscribe_chat(UnsubscribeChatCommand(chat_id=message.chat.id))
+    await message.answer(stop_text())
 
 
 @router.message(Command("tiendas"))
@@ -59,7 +79,33 @@ async def search(message: Message, command: CommandObject, search_products: Sear
 
 @router.message(Command("categorias"))
 async def categories(message: Message, list_categories: ListCategories) -> None:
-    await message.answer(categories_text(await list_categories(ListCategoriesQuery())))
+    found = await list_categories(ListCategoriesQuery())
+    if not found:
+        await message.answer(no_offers_saved_text())
+        return
+    await message.answer(categories_prompt_text(), reply_markup=categories_keyboard(found))
+
+
+@router.callback_query(ShowOffers.filter())
+async def show_offers(
+    callback: CallbackQuery,
+    callback_data: ShowOffers,
+    search_discounted_products: SearchDiscountedProducts,
+) -> None:
+    await callback.answer()  # stops the spinner on the button
+    if isinstance(callback.message, Message):
+        await send_offers(callback.message, callback_data.name, search_discounted_products)
+
+
+@router.callback_query(ShowExcel.filter())
+async def show_excel(
+    callback: CallbackQuery,
+    callback_data: ShowExcel,
+    search_discounted_products: SearchDiscountedProducts,
+) -> None:
+    await callback.answer()
+    if isinstance(callback.message, Message):
+        await send_excel(callback.message, callback_data.name, search_discounted_products)
 
 
 @router.message(Command("ofertas"))
@@ -70,29 +116,38 @@ async def offers(
     if not category:
         await message.answer(offers_usage_text())
         return
-    query = SearchDiscountedProductsQuery(category=category)
-    await send_offers(message, await search_discounted_products(query))
+    await send_offers(message, category, search_discounted_products)
 
 
-async def send_offers(message: Message, products: Sequence[ProductContract]) -> None:
-    """One photo per offer, with its own caption: Telegram shows the caption of an album only
-    when a single photo has one. An offer with no photo, or whose photo Telegram cannot fetch,
-    goes in a text message at the end."""
-    as_text: list[ProductContract] = []
-    for product in products:
-        if not product.image_url:
-            as_text.append(product)
-            continue
-        try:
-            await message.answer_photo(
-                product.image_url, caption=offer_caption(product), parse_mode=ParseMode.HTML
-            )
-        except TelegramBadRequest:
-            logger.warning("Telegram rejected the image of %s", product.url, exc_info=True)
-            as_text.append(product)
-    if as_text or not products:
-        await message.answer(
-            offers_text(as_text),
-            parse_mode=ParseMode.HTML,
-            link_preview_options=LinkPreviewOptions(is_disabled=True),
-        )
+@router.message(Command("excel"))
+async def excel(
+    message: Message, command: CommandObject, search_discounted_products: SearchDiscountedProducts
+) -> None:
+    await send_excel(message, (command.args or "").strip(), search_discounted_products)
+
+
+async def send_offers(
+    message: Message, category: str, search_discounted_products: SearchDiscountedProducts
+) -> None:
+    products = await search_discounted_products(SearchDiscountedProductsQuery(category=category))
+    await message.answer(
+        offers_text(products),
+        parse_mode=ParseMode.HTML,
+        link_preview_options=LinkPreviewOptions(is_disabled=True),
+        reply_markup=excel_keyboard(category) if products else None,
+    )
+
+
+async def send_excel(
+    message: Message, category: str, search_discounted_products: SearchDiscountedProducts
+) -> None:
+    """The offers of a category, or of every category when it is empty, as a workbook."""
+    query = SearchDiscountedProductsQuery(category=category, limit=EXCEL_MAX_OFFERS)
+    products = await search_discounted_products(query)
+    if not products:
+        await message.answer(no_offers_saved_text())
+        return
+    # Building a big sheet takes a second or more: off the event loop, so the bot keeps answering.
+    data = await asyncio.to_thread(offers_workbook, products)
+    name = "-".join(filter(None, ["ofertas", re.sub(r"\W+", "-", category.lower()).strip("-")]))
+    await message.answer_document(BufferedInputFile(data, filename=f"{name}.xlsx"))

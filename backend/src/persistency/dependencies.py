@@ -6,9 +6,12 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from src.config import get_engine
 from src.persistency.checks.database import DatabaseCheck
 from src.persistency.checks.database.database_check_adapter import DatabaseCheckAdapter
-from src.persistency.repositories import ProductRepository
+from src.persistency.repositories import ProductRepository, SubscriberRepository
 from src.persistency.repositories.product.product_repository_adapter import (
     ProductRepositoryAdapter,
+)
+from src.persistency.repositories.subscriber.subscriber_repository_adapter import (
+    SubscriberRepositoryAdapter,
 )
 from src.persistency.transactions import UnitOfWork
 from src.persistency.transactions.unit_of_work_adapter import UnitOfWorkAdapter
@@ -24,3 +27,7 @@ def unit_of_work(session: AsyncSession) -> UnitOfWork:
 
 def product_repository(session: AsyncSession) -> ProductRepository:
     return ProductRepositoryAdapter(session)
+
+
+def subscriber_repository(session: AsyncSession) -> SubscriberRepository:
+    return SubscriberRepositoryAdapter(session)

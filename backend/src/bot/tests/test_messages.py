@@ -1,19 +1,19 @@
 from decimal import Decimal
 
 from src.bot.messages import (
-    categories_text,
-    offer_caption,
+    offer_block,
     offers_text,
     offers_usage_text,
     price_change_text,
     products_text,
 )
-from src.use_cases.products import CategoryContract, ProductContract
+from src.use_cases.products import ProductContract
 from src.use_cases.products.sync_products import PriceChange
 
 TV = ProductContract(
     store="tienda",
     name="TV 55",
+    category="Tecnologia/Televisores",
     url="https://example.com/1",
     price=Decimal("90"),
     list_price=Decimal("120"),
@@ -58,22 +58,7 @@ def test_the_offers_usage_names_the_command() -> None:
     assert "/ofertas <categoría>" in offers_usage_text()
 
 
-def test_a_caption_is_the_offer_block_alone() -> None:
-    assert offer_caption(TV) == (
+def test_a_block_is_the_offer_block_alone() -> None:
+    assert offer_block(TV) == (
         '<b>-25%</b> TV 55\nS/ 90 <s>S/ 120</s> · <a href="https://example.com/1">tienda</a>'
     )
-
-
-def test_the_categories_list_each_department_with_its_offers() -> None:
-    text = categories_text(
-        [CategoryContract(name="Bebidas", offers=3), CategoryContract(name="Packs", offers=1)]
-    )
-
-    assert text == (
-        "Categorías con ofertas:\nBebidas (3)\nPacks (1)\n\n"
-        "Usa /ofertas <categoría>, por ejemplo /ofertas bebidas"
-    )
-
-
-def test_no_categories_says_so() -> None:
-    assert categories_text([]) == "Todavía no hay ofertas guardadas."

@@ -8,6 +8,7 @@ class ProductContract(BaseModel):
 
     store: str
     name: str
+    category: str
     url: str
     price: Decimal
     list_price: Decimal

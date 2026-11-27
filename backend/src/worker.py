@@ -28,6 +28,14 @@ from src.use_cases.products.list_categories import ListCategoriesQuery
 from src.use_cases.products.search_discounted_products import SearchDiscountedProductsQuery
 from src.use_cases.products.search_products import SearchProductsQuery
 from src.use_cases.products.sync_products import SyncProductsCommand
+from src.use_cases.subscribers.dependencies import (
+    list_subscribers_handler,
+    subscribe_chat_handler,
+    unsubscribe_chat_handler,
+)
+from src.use_cases.subscribers.list_subscribers import ListSubscribersQuery
+from src.use_cases.subscribers.subscribe_chat import SubscribeChatCommand
+from src.use_cases.subscribers.unsubscribe_chat import UnsubscribeChatCommand
 
 logger = logging.getLogger("worker")
 HEARTBEAT = Path("/tmp/worker-heartbeat")
@@ -85,6 +93,20 @@ async def list_categories(query: ListCategoriesQuery) -> list[CategoryContract]:
         return await list_categories_handler(session).handle(query)
 
 
+async def subscribe_chat(command: SubscribeChatCommand) -> None:
+    async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+        await subscribe_chat_handler(session).handle(command)
+
+
+async def unsubscribe_chat(command: UnsubscribeChatCommand) -> None:
+    async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+        await unsubscribe_chat_handler(session).handle(command)
+
+
+async def forget_chat(chat_id: int) -> None:
+    await unsubscribe_chat(UnsubscribeChatCommand(chat_id=chat_id))
+
+
 async def main() -> None:
     settings = get_settings()
     logging.basicConfig(level=settings.log_level.upper())
@@ -95,14 +117,28 @@ async def main() -> None:
         logger.warning("TELEGRAM_BOT_TOKEN is empty: no bot, the price changes are only logged")
         await asyncio.gather(heartbeat(), scrape_forever(LogNotifierAdapter(), interval))
         return
+    allowed = settings.telegram_chat_ids
+    # The chats of the list get the price changes with no /start; saving them again is harmless.
+    for chat_id in allowed:
+        await subscribe_chat(SubscribeChatCommand(chat_id=chat_id))
+
+    async def subscribed_chats() -> list[int]:
+        # A chat taken off the list stops getting messages even if it said /start before.
+        async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+            chats = await list_subscribers_handler(session).handle(ListSubscribersQuery())
+        return [c for c in chats if not allowed or c in allowed]
+
     bot = Bot(settings.telegram_bot_token)
     dispatcher = Dispatcher(
+        allowed_chat_ids=allowed,
         search_products=search_products,
         search_discounted_products=search_discounted_products,
         list_categories=list_categories,
+        subscribe_chat=subscribe_chat,
+        unsubscribe_chat=unsubscribe_chat,
     )
     dispatcher.include_router(router)
-    notifier = TelegramNotifierAdapter(bot, settings.telegram_chat_ids)
+    notifier = TelegramNotifierAdapter(bot, subscribed_chats, forget_chat)
     await asyncio.gather(heartbeat(), scrape_forever(notifier, interval), poll(dispatcher, bot))
 
 

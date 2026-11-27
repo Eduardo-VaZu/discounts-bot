@@ -398,7 +398,7 @@ Several stores on the same platform share one scraper class with a parameter (th
 
 `SyncProductsHandler` keeps the last price per `(store, sku)` and returns a `PriceChange` for
 each product whose price moved. The worker formats them with `bot/messages.py` and sends them
-through the `Notifier`: `TelegramNotifierAdapter` to every chat in `TELEGRAM_CHAT_IDS`, or
+through the `Notifier`: `TelegramNotifierAdapter` to every chat that said `/start` (the table `subscriber`; `TELEGRAM_CHAT_IDS` is an optional allowlist), or
 `LogNotifierAdapter` when there is no token. A price history is a new model and a migration.
 
 ### Scraper traps
