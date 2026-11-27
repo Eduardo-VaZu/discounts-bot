@@ -383,7 +383,7 @@ never import an edge.
 ### Adding a store
 
 1. `scraping/stores/<store>.py`: a `StoreScraper` subclass. `name` is the store's short name;
-   `scrape(http)` returns a `list[ScrapedProduct]`, validated by Pydantic (a price ≤ 0 or an empty
+   `scrape(http)` is an async generator of batches (a department, a page: each a non-empty `list[ScrapedProduct]` with no product seen before), validated by Pydantic (a price ≤ 0 or an empty
    sku fails there, and the round skips the store).
 2. Read through the `http` client it receives. Prefer the store's JSON API (VTEX stores answer
    `/api/catalog_system/pub/products/search`) over HTML; parse HTML with selectolax; use

@@ -52,11 +52,12 @@ async def heartbeat() -> None:
 
 async def scrape_round(notifier: Notifier) -> None:
     async with new_http_client() as http:
-        products = await scrape_all(STORES, http)
-    async with AsyncSession(get_engine(), expire_on_commit=False) as session:
-        changes = await sync_products_handler(session).handle(SyncProductsCommand(products))
-    for change in changes:
-        await notifier.notify(price_change_text(change))
+        # Each batch is saved as it comes: the bot sees a department as soon as it is read.
+        async for products in scrape_all(STORES, http):
+            async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+                changes = await sync_products_handler(session).handle(SyncProductsCommand(products))
+            for change in changes:
+                await notifier.notify(price_change_text(change))
 
 
 async def scrape_forever(notifier: Notifier, interval_minutes: int) -> None:

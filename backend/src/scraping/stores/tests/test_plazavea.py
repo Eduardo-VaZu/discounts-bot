@@ -4,6 +4,7 @@ from typing import Any
 from httpx import AsyncClient, MockTransport, Request, Response
 
 from src.scraping.stores.plazavea import PlazaVeaScraper
+from src.use_cases.products.sync_products import ScrapedProduct
 
 TREE: list[dict[str, Any]] = [
     {
@@ -60,9 +61,15 @@ def store_api(pages: dict[str, list[Any]], totals: dict[str, int] | None = None)
     return MockTransport(answer)
 
 
-async def scrape(pages: dict[str, list[Any]], totals: dict[str, int] | None = None) -> Any:
+async def scrape_batches(
+    pages: dict[str, list[Any]], totals: dict[str, int] | None = None
+) -> list[list[ScrapedProduct]]:
     async with AsyncClient(transport=store_api(pages, totals)) as http:
-        return await PlazaVeaScraper(pause_seconds=0).scrape(http)
+        return [batch async for batch in PlazaVeaScraper(pause_seconds=0).scrape(http)]
+
+
+async def scrape(pages: dict[str, list[Any]], totals: dict[str, int] | None = None) -> Any:
+    return [p for batch in await scrape_batches(pages, totals) for p in batch]
 
 
 async def test_a_discounted_product_keeps_both_prices_and_its_deepest_category() -> None:
@@ -154,6 +161,18 @@ async def test_a_failing_category_does_not_lose_the_others() -> None:
         return Response(206, json=[product("1", 9, 10)], headers={"resources": "0-49/1"})
 
     async with AsyncClient(transport=MockTransport(answer)) as http:
-        found = await PlazaVeaScraper(pause_seconds=0).scrape(http)
+        found = [p async for b in PlazaVeaScraper(pause_seconds=0).scrape(http) for p in b]
 
     assert [p.sku for p in found] == ["1"]
+
+
+async def test_each_department_is_its_own_batch_with_no_repeats_and_no_empty_ones() -> None:
+    batches = await scrape_batches(
+        {"C:/2/": [product("1", 9, 10)], "C:/3/": [product("1", 9, 10), product("2", 8, 10)]}
+    )
+
+    assert [[p.sku for p in b] for b in batches] == [["1"], ["2"]]
+
+
+async def test_a_department_with_nothing_to_save_gives_no_batch() -> None:
+    assert await scrape_batches({}) == []

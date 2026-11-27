@@ -3,6 +3,7 @@ discount and its category, so no HTML and no browser are needed."""
 
 import asyncio
 import logging
+from collections.abc import AsyncIterator
 from decimal import Decimal
 from urllib.parse import quote
 
@@ -63,12 +64,16 @@ class PlazaVeaScraper(StoreScraper):
     def name(self) -> str:
         return "plazavea"
 
-    async def scrape(self, http: AsyncClient) -> list[ScrapedProduct]:
+    async def scrape(self, http: AsyncClient) -> AsyncIterator[list[ScrapedProduct]]:
         tree = await self._get(http, f"/api/catalog_system/pub/category/tree/{TREE_DEPTH}", {})
         found: dict[str, ScrapedProduct] = {}
         for department in TypeAdapter(list[_Category]).validate_json(tree.content):
+            already = len(found)
             await self._read_or_log(http, department, [department.id], [department.name], found)
-        return list(found.values())
+            # One batch per department: the round saves it before it reads the next, so the
+            # offers show up as the round goes and a restart loses one department, not all.
+            if len(found) > already:
+                yield list(found.values())[already:]
 
     async def _read_or_log(
         self,
