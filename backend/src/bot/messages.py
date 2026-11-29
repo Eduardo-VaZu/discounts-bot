@@ -1,15 +1,20 @@
 """Every text the bot and the notifications send, in one place."""
 
 from collections.abc import Sequence
+from decimal import Decimal
 from html import escape
 
 from src.use_cases.products import ProductContract
 from src.use_cases.products.sync_products import PriceChange
 
+# A message holds 4096 characters: 8 blocks with a name cut at 90 stay far under it.
+DROPS_SHOWN = 8
+NAME_MAX = 90
+
 
 def start_text() -> str:
     return (
-        "Hola. Te avisaré cuando cambie el precio de un producto; /stop para dejar de recibirlos.\n"
+        "Hola. Te aviso cuando baje el precio de un producto; /stop para dejar de recibirlos.\n"
         "/tiendas: las tiendas que reviso\n"
         "/buscar <texto>: buscar un producto\n"
         "/ofertas <categoría>: los productos en descuento de una categoría\n"
@@ -37,9 +42,13 @@ def search_usage_text() -> str:
 
 
 def products_text(products: Sequence[ProductContract]) -> str:
+    """Telegram HTML, like offers_text: a link in plain text would open a preview per product."""
     if not products:
         return "No encontré productos con ese nombre."
-    return "\n".join(f"{p.store}: {p.name} — S/ {p.price}\n{p.url}" for p in products)
+    return "\n\n".join(
+        offer_block(p) if percent_off(p.list_price, p.price) >= 1 else plain_block(p)
+        for p in products
+    )
 
 
 def categories_prompt_text() -> str:
@@ -59,13 +68,44 @@ def offers_text(products: Sequence[ProductContract]) -> str:
 
 def offer_block(product: ProductContract) -> str:
     """One offer as Telegram HTML: a block of the /ofertas text."""
-    percent_off = round((product.list_price - product.price) / product.list_price * 100)
+    percent = percent_off(product.list_price, product.price)
+    return block(product, f"<b>-{percent}%</b> ", product.list_price)
+
+
+def percent_off(before: Decimal, now: Decimal) -> int:
+    return round((before - now) / before * 100)
+
+
+def plain_block(product: ProductContract) -> str:
+    return block(product, "", None)
+
+
+def block(product: ProductContract, lead: str, before: Decimal | None) -> str:
     link = f'<a href="{escape(product.url)}">{escape(product.store)}</a>'
-    prices = f"S/ {product.price} <s>S/ {product.list_price}</s>"
-    return f"<b>-{percent_off}%</b> {escape(product.name)}\n{prices} · {link}"
+    prices = f"S/ {product.price}" + (f" <s>S/ {before}</s>" if before else "")
+    return f"{lead}{escape(short_name(product.name))}\n{prices} · {link}"
 
 
-def price_change_text(change: PriceChange) -> str:
-    p = change.product
-    arrow = "bajó" if p.price < change.old_price else "subió"
-    return f"{p.store}: {p.name} {arrow} de S/ {change.old_price} a S/ {p.price}\n{p.url}"
+def short_name(name: str) -> str:
+    return name if len(name) <= NAME_MAX else name[: NAME_MAX - 1].rstrip() + "…"
+
+
+def price_drops_text(changes: Sequence[PriceChange]) -> str | None:
+    """One message for all the drops of a batch, the biggest first, or None when none dropped:
+    a message per product would flood the chat (Telegram answers 429 past about 1 per second)."""
+    drops = sorted(
+        # A cent less is noise: it would show as -0%.
+        (c for c in changes if percent_off(c.old_price, c.product.price) >= 1),
+        key=lambda c: (c.product.price - c.old_price) / c.old_price,
+    )
+    if not drops:
+        return None
+    text = "<b>Bajaron de precio</b>\n\n" + "\n\n".join(drop_block(c) for c in drops[:DROPS_SHOWN])
+    if len(drops) > DROPS_SHOWN:
+        text += f"\n\ny {len(drops) - DROPS_SHOWN} bajadas más: /categorias"
+    return text
+
+
+def drop_block(change: PriceChange) -> str:
+    percent = percent_off(change.old_price, change.product.price)
+    return block(change.product, f"<b>-{percent}%</b> ", change.old_price)

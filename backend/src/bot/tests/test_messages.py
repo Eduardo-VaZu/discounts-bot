@@ -4,7 +4,7 @@ from src.bot.messages import (
     offer_block,
     offers_text,
     offers_usage_text,
-    price_change_text,
+    price_drops_text,
     products_text,
 )
 from src.use_cases.products import ProductContract
@@ -20,14 +20,46 @@ TV = ProductContract(
 )
 
 
-def test_a_lower_price_reads_as_a_drop() -> None:
-    text = price_change_text(PriceChange(product=TV, old_price=Decimal("100")))
+def drop(name: str, old: str, new: str) -> PriceChange:
+    product = TV.model_copy(update={"name": name, "price": Decimal(new)})
+    return PriceChange(product=product, old_price=Decimal(old))
 
-    assert text.startswith("tienda: TV 55 bajó de S/ 100 a S/ 90")
+
+def test_a_drop_shows_both_prices_and_the_percentage_off() -> None:
+    text = price_drops_text([PriceChange(product=TV, old_price=Decimal("100"))])
+
+    assert text == (
+        "<b>Bajaron de precio</b>\n\n"
+        '<b>-10%</b> TV 55\nS/ 90 <s>S/ 100</s> · <a href="https://example.com/1">tienda</a>'
+    )
 
 
-def test_a_higher_price_reads_as_a_rise() -> None:
-    assert "subió" in price_change_text(PriceChange(product=TV, old_price=Decimal("80")))
+def test_a_rise_is_not_told() -> None:
+    assert price_drops_text([PriceChange(product=TV, old_price=Decimal("80"))]) is None
+
+
+def test_many_drops_make_one_message_with_the_biggest_first_and_a_count_of_the_rest() -> None:
+    changes = [drop(f"p{i}", "100", str(90 - i)) for i in range(12)]
+
+    text = price_drops_text(changes)
+
+    assert text is not None
+    assert text.index("p11") < text.index("p7")
+    assert "p3" not in text
+    assert "y 4 bajadas más" in text
+
+
+def test_a_long_name_is_cut_so_the_message_stays_under_the_telegram_limit() -> None:
+    text = price_drops_text([drop("x" * 500, "100", "50")] * 8)
+
+    assert text is not None
+    assert len(text) < 4096
+
+
+def test_a_search_result_without_discount_shows_only_its_price() -> None:
+    plain = TV.model_copy(update={"list_price": Decimal("90")})
+
+    assert products_text([plain]) == ('TV 55\nS/ 90 · <a href="https://example.com/1">tienda</a>')
 
 
 def test_no_products_says_so() -> None:
@@ -62,3 +94,14 @@ def test_a_block_is_the_offer_block_alone() -> None:
     assert offer_block(TV) == (
         '<b>-25%</b> TV 55\nS/ 90 <s>S/ 120</s> · <a href="https://example.com/1">tienda</a>'
     )
+
+
+def test_a_search_result_under_one_percent_off_shows_no_discount() -> None:
+    cents = TV.model_copy(update={"price": Decimal("2.19"), "list_price": Decimal("2.20")})
+
+    assert "-0%" not in products_text([cents])
+    assert "<s>" not in products_text([cents])
+
+
+def test_a_drop_under_one_percent_is_not_told() -> None:
+    assert price_drops_text([drop("TV", "2.20", "2.19")]) is None

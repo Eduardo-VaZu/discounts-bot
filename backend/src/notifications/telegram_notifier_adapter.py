@@ -2,7 +2,9 @@ import logging
 from collections.abc import Awaitable, Callable
 
 from aiogram import Bot
+from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError
+from aiogram.types import LinkPreviewOptions
 
 from src.notifications.notifier import Notifier
 
@@ -24,7 +26,12 @@ class TelegramNotifierAdapter(Notifier):
         for chat_id in await self._list_chats():
             # One chat that fails never keeps the message from the others.
             try:
-                await self._bot.send_message(chat_id, text)
+                await self._bot.send_message(
+                    chat_id,
+                    text,
+                    parse_mode=ParseMode.HTML,
+                    link_preview_options=LinkPreviewOptions(is_disabled=True),
+                )
             except TelegramForbiddenError:
                 # The user blocked the bot or left the chat: they will not get any message.
                 logger.info("chat %s blocked the bot, it is unsubscribed", chat_id)

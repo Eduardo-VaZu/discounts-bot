@@ -7,10 +7,12 @@ from pathlib import Path
 from typing import Protocol
 
 from aiogram import Bot, Dispatcher
+from aiogram.exceptions import TelegramAPIError
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.bot import router
-from src.bot.messages import price_change_text
+from src.bot.commands import COMMANDS
+from src.bot.messages import price_drops_text
 from src.config import get_engine, get_settings
 from src.notifications import Notifier
 from src.notifications.log_notifier_adapter import LogNotifierAdapter
@@ -64,8 +66,9 @@ async def scrape_round(notifier: Notifier) -> None:
         async for products in scrape_all(STORES, http):
             async with AsyncSession(get_engine(), expire_on_commit=False) as session:
                 changes = await sync_products_handler(session).handle(SyncProductsCommand(products))
-            for change in changes:
-                await notifier.notify(price_change_text(change))
+            # One message per batch, never one per product: the chats are not flooded.
+            if (text := price_drops_text(changes)) is not None:
+                await notifier.notify(text)
 
 
 async def scrape_forever(notifier: Notifier, interval_minutes: int) -> None:
@@ -129,6 +132,10 @@ async def main() -> None:
         return [c for c in chats if not allowed or c in allowed]
 
     bot = Bot(settings.telegram_bot_token)
+    try:
+        await bot.set_my_commands(COMMANDS)
+    except TelegramAPIError:
+        logger.exception("could not register the bot commands, going on without the menu")
     dispatcher = Dispatcher(
         allowed_chat_ids=allowed,
         search_products=search_products,

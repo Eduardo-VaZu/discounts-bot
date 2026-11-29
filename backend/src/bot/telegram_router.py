@@ -74,7 +74,12 @@ async def search(message: Message, command: CommandObject, search_products: Sear
     if not text:
         await message.answer(search_usage_text())
         return
-    await message.answer(products_text(await search_products(SearchProductsQuery(text=text))))
+    found = await search_products(SearchProductsQuery(text=text))
+    await message.answer(
+        products_text(found),
+        parse_mode=ParseMode.HTML,
+        link_preview_options=LinkPreviewOptions(is_disabled=True),
+    )
 
 
 @router.message(Command("categorias"))
