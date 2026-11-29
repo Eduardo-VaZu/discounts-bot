@@ -1,4 +1,5 @@
 from abc import abstractmethod
+from collections.abc import Sequence
 
 from src.persistency.models import Product
 from src.persistency.repositories.base_repository import BaseRepository
@@ -6,7 +7,8 @@ from src.persistency.repositories.base_repository import BaseRepository
 
 class ProductRepository(BaseRepository[Product]):
     @abstractmethod
-    async def find_by_store_and_sku(self, store: str, sku: str) -> Product | None: ...
+    async def find_by_store_and_skus(self, store: str, skus: Sequence[str]) -> list[Product]:
+        """The saved products of a store with any of these skus, in one query."""
 
     @abstractmethod
     async def search(self, text: str, limit: int) -> list[Product]:

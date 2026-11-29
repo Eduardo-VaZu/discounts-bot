@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+
 from sqlmodel import col, func, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -10,9 +12,9 @@ class ProductRepositoryAdapter(BaseRepositoryAdapter[Product], ProductRepository
     def __init__(self, session: AsyncSession) -> None:
         super().__init__(session, Product)
 
-    async def find_by_store_and_sku(self, store: str, sku: str) -> Product | None:
-        statement = select(Product).where(Product.store == store, Product.sku == sku)
-        return (await self._session.exec(statement)).first()
+    async def find_by_store_and_skus(self, store: str, skus: Sequence[str]) -> list[Product]:
+        statement = select(Product).where(Product.store == store, col(Product.sku).in_(skus))
+        return list((await self._session.exec(statement)).all())
 
     async def search(self, text: str, limit: int) -> list[Product]:
         statement = (

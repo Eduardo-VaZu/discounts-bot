@@ -176,3 +176,24 @@ async def test_each_department_is_its_own_batch_with_no_repeats_and_no_empty_one
 
 async def test_a_department_with_nothing_to_save_gives_no_batch() -> None:
     assert await scrape_batches({}) == []
+
+
+async def test_the_internal_departments_of_the_store_are_not_read() -> None:
+    requested: list[str] = []
+
+    def answer(request: Request) -> Response:
+        if "category/tree" in request.url.path:
+            return Response(
+                200,
+                json=[
+                    {"id": 9, "name": "O", "children": []},
+                    {"id": 3, "name": "Despensa", "children": []},
+                ],
+            )
+        requested.append(request.url.params["fq"])
+        return Response(206, json=[], headers={"resources": "0-49/0"})
+
+    async with AsyncClient(transport=MockTransport(answer)) as http:
+        _ = [b async for b in PlazaVeaScraper(pause_seconds=0).scrape(http)]
+
+    assert requested == ["C:/3/"]

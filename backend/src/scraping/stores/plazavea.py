@@ -20,6 +20,8 @@ TREE_DEPTH = 3
 PAGE_SIZE = 50
 # VTEX answers no item past this offset of one query.
 QUERY_LIMIT = 2500
+# Departments of the store's own plumbing: thousands of subcategories and no product to buy.
+INTERNAL_DEPARTMENTS = frozenset({"O", "M", "FLUJO COMPRA - NO INACTIVAR"})
 
 
 class _Category(BaseModel):
@@ -68,6 +70,8 @@ class PlazaVeaScraper(StoreScraper):
         tree = await self._get(http, f"/api/catalog_system/pub/category/tree/{TREE_DEPTH}", {})
         found: dict[str, ScrapedProduct] = {}
         for department in TypeAdapter(list[_Category]).validate_json(tree.content):
+            if department.name in INTERNAL_DEPARTMENTS:
+                continue
             already = len(found)
             await self._read_or_log(http, department, [department.id], [department.name], found)
             # One batch per department: the round saves it before it reads the next, so the

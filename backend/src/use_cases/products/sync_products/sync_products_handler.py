@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from itertools import batched
 
 from src.persistency.models import Product
 from src.persistency.transactions import Repositories, UnitOfWork
@@ -6,6 +7,9 @@ from src.use_cases.products.product_mapper import to_product_contract
 from src.use_cases.products.sync_products.sync_products_command import SyncProductsCommand
 from src.use_cases.products.sync_products.sync_products_contract import PriceChange
 from src.use_cases.shared import Handler
+
+# Skus per query: far under the driver's limit of bound parameters.
+LOOKUP_CHUNK = 1000
 
 
 class SyncProductsHandler(Handler[SyncProductsCommand, list[PriceChange]]):
@@ -18,14 +22,18 @@ class SyncProductsHandler(Handler[SyncProductsCommand, list[PriceChange]]):
         async def work(repositories: Repositories) -> list[PriceChange]:
             now = datetime.now(UTC)
             changes: list[PriceChange] = []
+            # One query per chunk of skus, not one per product: a department has thousands.
+            saved: dict[tuple[str, str], Product] = {}
+            for store in {p.store for p in message.products}:
+                skus = [p.sku for p in message.products if p.store == store]
+                for chunk in batched(skus, LOOKUP_CHUNK, strict=False):
+                    for found in await repositories.products.find_by_store_and_skus(store, chunk):
+                        saved[(found.store, found.sku)] = found
             for scraped in message.products:
-                product = await repositories.products.find_by_store_and_sku(
-                    scraped.store, scraped.sku
-                )
+                product = saved.get((scraped.store, scraped.sku))
                 if product is None:
-                    await repositories.products.save(
-                        Product(**scraped.model_dump(), updated_at=now)
-                    )
+                    created = Product(**scraped.model_dump(), updated_at=now)
+                    saved[(scraped.store, scraped.sku)] = await repositories.products.save(created)
                     continue
                 old_price = product.price
                 product.name, product.url, product.price = scraped.name, scraped.url, scraped.price
