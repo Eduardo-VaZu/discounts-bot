@@ -6,10 +6,9 @@ requires-python = ">=3.15"
 dependencies = [
     "aiogram==3.34.0",
     "alembic==1.20.1",
-    "fastapi==0.165.0",
     "httpx==0.28.1",
-    # The client only: the browser runs in the browser service.
     "openpyxl==3.1.5",
+    # The client only: the browser runs in the browser service.
     "playwright==1.65.1",
     "psycopg[binary]==3.3.9",
     "pydantic-settings==2.16.3",
@@ -17,7 +16,6 @@ dependencies = [
     # [asyncio] brings greenlet, which the async engine needs.
     "sqlalchemy[asyncio]==2.1.9",
     "sqlmodel==0.0.50",
-    "uvicorn==0.54.0",
 ]
 
 [dependency-groups]

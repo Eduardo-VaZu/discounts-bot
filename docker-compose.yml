@@ -50,7 +50,7 @@ services:
       start_period: 60s
       start_interval: 1s
 
-  # One-shot: applies the pending migrations, then exits; the backend waits for it.
+  # One-shot: applies the pending migrations, then exits; the worker waits for it.
   migrations:
     build:
       context: ./backend
@@ -69,22 +69,15 @@ services:
         condition: service_healthy
     restart: "no"
 
+  # Not a server: the image the make targets run in (lint, tests, migrations by hand). The app
+  # itself is the worker.
   backend:
     build:
       context: ./backend
       target: dev
+    profiles: [tools]
     environment: *backend-env
     volumes: *backend-volumes
-    ports:
-      - "${BACKEND_PORT:-8000}:8000"
-    # Healthy once /health answers 2xx: the app is up and reaches the database.
-    healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-      start_period: 30s
-      start_interval: 1s
     depends_on:
       database:
         condition: service_healthy

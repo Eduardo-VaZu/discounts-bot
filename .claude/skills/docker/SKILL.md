@@ -27,7 +27,7 @@ healthy or done, and fails naming the one that is not.
 database   healthcheck pg_isready
   ├─ pgadmin     healthcheck GET /misc/ping
   └─ migrations  one-shot, must exit 0
-       └─ backend    healthcheck GET /health (2xx: up and reaching the database)
+       └─ worker     healthcheck on its heartbeat file (see Scraper services)
 ```
 
 - **Every long-running service has a healthcheck**, and depends on the services it calls with
@@ -40,7 +40,7 @@ database   healthcheck pg_isready
 - `pgadmin` is bound to `127.0.0.1` only, keep it that way: it can open the database. Its server
   list comes from the inline `pgadmin-servers` config, read only on its first start with an empty
   volume: a change there needs `docker compose down` and removing the `pgadmin-data` volume.
-- `migrations` is one-shot; the backend waits for `service_completed_successfully`.
+- `migrations` is one-shot; the worker waits for `service_completed_successfully`.
 - The source folders are mounted, so edits reload without a rebuild.
 - One `.env` at the root. Required values are `${VAR:?message}`, optional ones `${VAR:-}`:
   a bare `${VAR}` that is missing becomes `""` and fails late, far from its cause.
@@ -75,8 +75,8 @@ No absolute paths, no host shell scripts: the Makefile calls `docker compose` an
 - `tools` copies `uv` from `ghcr.io/astral-sh/uv:0.13.9` into `python:3.15-slim`. The virtualenv is
   `/venv` (`UV_PROJECT_ENVIRONMENT`), outside `/app`, so the source mount never hides it, and
   `/venv/bin` is on `PATH`: commands run as `pytest`, `alembic`, `ruff`, not `uv run ...`.
-- `dev` runs `uv sync --frozen --no-install-project` (all groups) and `uvicorn --reload`, which polls
-  for changes (no watchfiles), so reload works through Docker Desktop.
+- `dev` runs `uv sync --frozen --no-install-project` (all groups) and runs `python -m src.worker`, which
+  does not reload: `docker compose restart worker` after a code change.
 - `prod` syncs with `--no-dev`, drops every `tests/` folder and runs as a non-root user; `migration`
   is `prod` running `alembic upgrade head`.
 - `make lock` runs `uv lock` and `make add-backend pkg=x` runs `uv add --no-sync x` in
@@ -94,6 +94,8 @@ migrations
 browser        healthcheck: port 3000 accepts connections (the worker waits for it)
 ```
 
+- `backend` is not a server: a service of the `tools` profile, the image `make lint`, `test-*` and
+  `migrate` run in. `make up` never starts it.
 - `worker` is the backend image running `python -m src.worker`: the scraping rounds and the
   Telegram bot. It has no port and no reload: after a code change, `docker compose restart worker`.
 - `browser` is `mcr.microsoft.com/playwright:v1.65.1-noble` running `playwright run-server`; the

@@ -8,10 +8,9 @@ The host needs only **Docker** (Docker Desktop on Windows and macOS) and **make*
 (Windows: `winget install ezwinports.make`). Every command runs in a container.
 
 ```bash
-make up        # database, pgAdmin, migrations and every app
+make up        # database, pgAdmin, migrations, the browser and the worker
 ```
 
-- Backend: http://localhost:8000/health
 - pgAdmin: http://localhost:<PGADMIN_PORT> (5050 by default). Log in with `PGADMIN_EMAIL` and
   `PGADMIN_PASSWORD`; the database is already listed, and asks once for `DB_PASSWORD`.
 

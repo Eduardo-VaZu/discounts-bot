@@ -107,6 +107,12 @@ Answer each with yes or no; a no is a finding.
 
 ## This backend: FastAPI
 
+**There is no HTTP app now.** `main.py`, `routers/`, `persistency/checks/` and `shared/domain/`
+were removed, and so were FastAPI and uvicorn: the only process is the worker (see "the worker"
+below). The FastAPI parts of this section (tree, `Depends` wiring, errors to HTTP, the `client`
+fixture) describe the shape to bring back if an API returns; until then the integration suite
+calls the use-case handlers with a session, as `tests/integration/test_products.py` does.
+
 ### Stack and versions
 
 Python 3.15 with uv 0.13.9 · FastAPI 0.165.0 · SQLModel 0.0.50 (SQLAlchemy async, psycopg
@@ -345,11 +351,9 @@ is a field there, a key in `.env.example` and a line in the backend's `environme
 httpx 0.28.1 (HTTP client) · selectolax 1.0.2 (HTML parser) · Playwright 1.65.1 (a real browser,
 in the `browser` service) · aiogram 3.34.0 (Telegram bot).
 
-### Two processes, one codebase
+### One process
 
-- `src/main.py`: the FastAPI app. Today only `/health`; it is where the Telegram webhook will go
-  when the project is deployed.
-- `src/worker.py`: bootstrap of the worker, like `main.py` for the app. It runs a scraping round
+- `src/worker.py`: the bootstrap and the only process. It runs a scraping round
   every `SCRAPE_INTERVAL_MINUTES`, the Telegram bot (polling, so no public URL is needed) and the
   heartbeat its healthcheck reads. It is the composition root of the worker: it picks the
   notifier and gives the bot its handlers.
