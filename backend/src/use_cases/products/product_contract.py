@@ -13,3 +13,4 @@ class ProductContract(BaseModel):
     price: Decimal
     list_price: Decimal
     image_url: str | None = None
+    cart_url: str | None = None

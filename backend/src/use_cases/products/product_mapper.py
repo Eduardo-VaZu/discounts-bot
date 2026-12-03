@@ -11,4 +11,5 @@ def to_product_contract(product: Product) -> ProductContract:
         price=product.price,
         list_price=product.list_price,
         image_url=product.image_url,
+        cart_url=product.cart_url,
     )

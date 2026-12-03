@@ -129,7 +129,8 @@ def plain_block(product: ProductContract) -> str:
 def block(product: ProductContract, lead: str, before: Decimal | None) -> str:
     link = f'<a href="{escape(product.url)}">{escape(product.store)}</a>'
     prices = f"S/ {product.price}" + (f" <s>S/ {before}</s>" if before else "")
-    return f"{lead}{escape(short_name(product.name))}\n{prices} · {link}"
+    cart = f' · <a href="{escape(product.cart_url)}">🛒 Agregar</a>' if product.cart_url else ""
+    return f"{lead}{escape(short_name(product.name))}\n{prices} · {link}{cart}"
 
 
 def short_name(name: str) -> str:

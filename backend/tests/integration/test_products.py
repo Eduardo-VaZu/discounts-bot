@@ -27,6 +27,7 @@ def scraped(
     list_price: str | None = None,
     category: str = "Tecnologia/Televisores",
     image_url: str | None = None,
+    cart_url: str | None = None,
 ) -> ScrapedProduct:
     return ScrapedProduct(
         store="tienda",
@@ -37,6 +38,7 @@ def scraped(
         price=Decimal(price),
         list_price=Decimal(list_price or price),
         image_url=image_url,
+        cart_url=cart_url,
     )
 
 
@@ -62,6 +64,16 @@ async def test_a_new_price_is_a_change(session: AsyncSession) -> None:
     changes = await handler.handle(SyncProductsCommand([scraped("90")]))
 
     assert [(c.old_price, c.product.price) for c in changes] == [(Decimal(100), Decimal(90))]
+
+
+async def test_a_new_cart_link_replaces_the_saved_one(session: AsyncSession) -> None:
+    handler = sync_products_handler(session)
+    await handler.handle(SyncProductsCommand([scraped("100")]))
+
+    await handler.handle(SyncProductsCommand([scraped("100", cart_url="https://example.com/c")]))
+
+    found = await search_products_handler(session).handle(SearchProductsQuery("televisor"))
+    assert [p.cart_url for p in found] == ["https://example.com/c"]
 
 
 async def test_the_same_price_is_no_change(session: AsyncSession) -> None:

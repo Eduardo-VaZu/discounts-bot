@@ -31,11 +31,12 @@ def product(product_id: str, price: float, list_price: float, available: bool = 
                 "images": [{"imageUrl": f"https://img.example.com/{product_id}.jpg?v=1"}],
                 "sellers": [
                     {
+                        "sellerId": "1",
                         "commertialOffer": {
                             "Price": price,
                             "ListPrice": list_price,
                             "IsAvailable": available,
-                        }
+                        },
                     }
                 ],
             }
@@ -79,6 +80,14 @@ async def test_a_discounted_product_keeps_both_prices_and_its_deepest_category()
         ("plazavea", "1", Decimal("9.5"), Decimal(10), "Bebidas/Gaseosas/Personales")
     ]
     assert found[0].url == "https://www.plazavea.com.pe/gaseosa-1/p"
+
+
+async def test_the_cart_link_adds_the_item_of_the_seller_that_sells_it() -> None:
+    found = await scrape({"C:/2/": [product("1", 9, 10)]})
+
+    assert found[0].cart_url == (
+        "https://www.plazavea.com.pe/checkout/cart/add?sku=item-1&qty=1&seller=1&sc=1"
+    )
 
 
 async def test_a_no_break_space_in_the_link_is_encoded_so_the_link_works() -> None:

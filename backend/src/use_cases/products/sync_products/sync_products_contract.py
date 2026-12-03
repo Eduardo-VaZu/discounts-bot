@@ -20,6 +20,8 @@ class ScrapedProduct(BaseModel):
     # The price before the discount: equal to price when there is none.
     list_price: Decimal = Field(gt=0, max_digits=12, decimal_places=2)
     image_url: str | None = Field(default=None, max_length=2000)
+    # A link that puts the product in the buyer's cart, when the store has one.
+    cart_url: str | None = Field(default=None, max_length=2000)
 
 
 class PriceChange(BaseModel):

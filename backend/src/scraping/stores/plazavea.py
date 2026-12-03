@@ -37,6 +37,7 @@ class _Offer(BaseModel):
 
 
 class _Seller(BaseModel):
+    seller_id: str = Field(alias="sellerId")
     offer: _Offer = Field(alias="commertialOffer")
 
 
@@ -45,6 +46,7 @@ class _Image(BaseModel):
 
 
 class _Item(BaseModel):
+    item_id: str = Field(alias="itemId")
     sellers: list[_Seller]
     images: list[_Image] = []
 
@@ -144,7 +146,7 @@ class PlazaVeaScraper(StoreScraper):
                 continue
             chosen = next(
                 (
-                    (item, seller.offer)
+                    (item, seller)
                     for item in listing.items
                     for seller in item.sellers
                     if seller.offer.available and seller.offer.price > 0
@@ -153,7 +155,8 @@ class PlazaVeaScraper(StoreScraper):
             )
             if chosen is None:
                 continue
-            item, offer = chosen
+            item, seller = chosen
+            offer = seller.offer
             found[listing.product_id] = ScrapedProduct(
                 store=self.name,
                 sku=listing.product_id,
@@ -164,6 +167,8 @@ class PlazaVeaScraper(StoreScraper):
                 if listing.categories
                 else "/".join(names),
                 image_url=quote(item.images[0].url, safe=":/?&=%#") if item.images else None,
+                cart_url=f"{self._base_url}/checkout/cart/add?sku={quote(item.item_id)}"
+                f"&qty=1&seller={quote(seller.seller_id)}&sc=1",
                 price=offer.price,
                 # A missing or lower regular price means no discount, never a negative one.
                 list_price=max(offer.list_price, offer.price),

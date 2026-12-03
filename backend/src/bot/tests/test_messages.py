@@ -34,6 +34,18 @@ def test_a_drop_shows_both_prices_and_the_percentage_off() -> None:
     )
 
 
+def test_a_product_with_a_cart_link_offers_to_add_it() -> None:
+    cart = TV.model_copy(update={"cart_url": "https://example.com/cart?sku=1&qty=1"})
+
+    text = offer_block(cart)
+
+    assert text.endswith('· <a href="https://example.com/cart?sku=1&amp;qty=1">🛒 Agregar</a>')
+
+
+def test_a_product_without_a_cart_link_offers_nothing_to_add() -> None:
+    assert "Agregar" not in offer_block(TV)
+
+
 def test_a_rise_is_not_told() -> None:
     assert price_drops_text([PriceChange(product=TV, old_price=Decimal("80"))]) is None
 

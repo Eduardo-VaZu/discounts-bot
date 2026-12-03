@@ -20,4 +20,5 @@ class Product(SQLModel, table=True):
     price: Decimal = Field(max_digits=12, decimal_places=2)
     list_price: Decimal = Field(max_digits=12, decimal_places=2)
     image_url: str | None = Field(default=None, max_length=2000)
+    cart_url: str | None = Field(default=None, max_length=2000)
     updated_at: datetime = Field(sa_type=DateTime(timezone=True))
