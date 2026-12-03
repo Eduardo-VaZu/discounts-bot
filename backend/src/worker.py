@@ -41,9 +41,11 @@ from src.use_cases.subscribers.list_subscribers import ListSubscribersQuery
 from src.use_cases.subscribers.subscribe_chat import SubscribeChatCommand
 from src.use_cases.subscribers.unsubscribe_chat import UnsubscribeChatCommand
 from src.use_cases.topics import TopicContract
+from src.use_cases.topics.backfill_topic import BackfillTopicCommand
 from src.use_cases.topics.create_topic import CreateTopicCommand
 from src.use_cases.topics.delete_topic import DeleteTopicCommand
 from src.use_cases.topics.dependencies import (
+    backfill_topic_handler,
     create_topic_handler,
     delete_topic_handler,
     list_topics_handler,
@@ -51,7 +53,7 @@ from src.use_cases.topics.dependencies import (
     update_topic_handler,
 )
 from src.use_cases.topics.list_topics import ListTopicsQuery
-from src.use_cases.topics.select_topic_offers import SelectTopicOffersCommand
+from src.use_cases.topics.select_topic_offers import SelectTopicOffersCommand, TopicOffers
 from src.use_cases.topics.update_topic import UpdateTopicCommand
 
 logger = logging.getLogger("worker")
@@ -149,6 +151,11 @@ async def list_topics(query: ListTopicsQuery) -> list[TopicContract]:
         return await list_topics_handler(session).handle(query)
 
 
+async def backfill_topic(command: BackfillTopicCommand) -> TopicOffers | None:
+    async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+        return await backfill_topic_handler(session).handle(command)
+
+
 async def forget_chat(chat_id: int) -> None:
     await unsubscribe_chat(UnsubscribeChatCommand(chat_id=chat_id))
 
@@ -179,6 +186,16 @@ async def main() -> None:
         await bot.set_my_commands(COMMANDS)
     except TelegramAPIError:
         logger.exception("could not register the bot commands, going on without the menu")
+    notifier = TelegramNotifierAdapter(bot, subscribed_chats, forget_chat)
+
+    async def fill_topic(chat_id: int, thread_id: int) -> None:
+        # A topic just made or changed gets the offers the database holds, not an empty page.
+        offers = await backfill_topic(BackfillTopicCommand(chat_id=chat_id, thread_id=thread_id))
+        if offers is not None:
+            await notifier.notify_topic(
+                offers.chat_id, offers.thread_id, offers_text(offers.products)
+            )
+
     dispatcher = Dispatcher(
         allowed_chat_ids=allowed,
         search_products=search_products,
@@ -190,10 +207,10 @@ async def main() -> None:
         update_topic=update_topic,
         delete_topic=delete_topic,
         list_topics=list_topics,
+        fill_topic=fill_topic,
     )
     dispatcher.include_router(router)
     dispatcher.include_router(topic_router)
-    notifier = TelegramNotifierAdapter(bot, subscribed_chats, forget_chat)
     await asyncio.gather(
         heartbeat(), scrape_forever(notifier, interval, allowed), poll(dispatcher, bot)
     )

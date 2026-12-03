@@ -3,6 +3,7 @@
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.persistency.dependencies import topic_repository, unit_of_work
+from src.use_cases.topics.backfill_topic import BackfillTopicHandler
 from src.use_cases.topics.create_topic import CreateTopicHandler
 from src.use_cases.topics.delete_topic import DeleteTopicHandler
 from src.use_cases.topics.list_topics import ListTopicsHandler
@@ -24,6 +25,10 @@ def delete_topic_handler(session: AsyncSession) -> DeleteTopicHandler:
 
 def list_topics_handler(session: AsyncSession) -> ListTopicsHandler:
     return ListTopicsHandler(topic_repository(session))
+
+
+def backfill_topic_handler(session: AsyncSession) -> BackfillTopicHandler:
+    return BackfillTopicHandler(unit_of_work(session))
 
 
 def select_topic_offers_handler(session: AsyncSession) -> SelectTopicOffersHandler:

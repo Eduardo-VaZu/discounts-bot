@@ -45,7 +45,7 @@ class Fixture:
         self.bot.create_forum_topic.return_value.message_thread_id = 45
         self.command.args = args
         self.create_topic, self.update_topic = AsyncMock(), AsyncMock()
-        self.delete_topic = AsyncMock()
+        self.delete_topic, self.fill_topic = AsyncMock(), AsyncMock()
         self.create_topic.return_value = saved()
         self.update_topic.return_value = saved()
         self.delete_topic.return_value = True
@@ -58,6 +58,7 @@ class Fixture:
             self.create_topic,
             self.update_topic,
             self.delete_topic,
+            self.fill_topic,
         )
 
     @property
@@ -71,6 +72,7 @@ class Fixture:
         self.create_topic.assert_not_called()
         self.update_topic.assert_not_called()
         self.delete_topic.assert_not_called()
+        self.fill_topic.assert_not_called()
 
 
 async def test_create_makes_the_telegram_topic_and_saves_its_rules() -> None:
@@ -90,6 +92,8 @@ async def test_create_makes_the_telegram_topic_and_saves_its_rules() -> None:
         )
     )
     assert f.answer == topic_saved_text(saved())
+    # The new topic is not left empty: it gets the offers the database already holds.
+    f.fill_topic.assert_awaited_once_with(CHAT, 45)
 
 
 async def test_a_chat_that_is_not_a_forum_gets_no_topic() -> None:
@@ -162,6 +166,8 @@ async def test_edit_changes_the_rules_and_renames_the_telegram_topic() -> None:
         chat_id=CHAT, message_thread_id=45, name="70 a 79% Tecno"
     )
     assert f.answer == topic_saved_text(saved())
+    # The new range may have offers the topic has not shown yet.
+    f.fill_topic.assert_awaited_once_with(CHAT, 45)
 
 
 async def test_editing_an_unknown_topic_does_not_touch_telegram() -> None:
@@ -171,7 +177,17 @@ async def test_editing_an_unknown_topic_does_not_touch_telegram() -> None:
     await f.run()
 
     f.bot.edit_forum_topic.assert_not_called()
+    f.fill_topic.assert_not_called()
     assert f.answer == topic_not_found_text()
+
+
+async def test_resuming_a_topic_fills_it_but_pausing_does_not() -> None:
+    for action, filled in (("pausar", False), ("reanudar", True)):
+        f = Fixture(f"{action} 45")
+
+        await f.run()
+
+        assert f.fill_topic.await_count == (1 if filled else 0)
 
 
 async def test_pause_and_resume_only_flip_the_switch() -> None:

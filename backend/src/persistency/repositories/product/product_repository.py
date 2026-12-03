@@ -20,6 +20,15 @@ class ProductRepository(BaseRepository[Product]):
         case, biggest percentage off first."""
 
     @abstractmethod
+    async def find_discounted_between(
+        self, min_percent: int, max_percent: int, words: Sequence[str], limit: int
+    ) -> list[Product]:
+        """The biggest discounts first, among the products with a category whose discount is
+        within a point of the range and whose category holds any of the words (any when there
+        are none). A point of margin: SQL and Python round a half differently, so the caller
+        rounds and decides the edges."""
+
+    @abstractmethod
     async def count_offers_by_department(self) -> list[tuple[str, int]]:
         """Each department (the first part of the category path) with its discounted products,
         by name. A department with no offer is not listed."""

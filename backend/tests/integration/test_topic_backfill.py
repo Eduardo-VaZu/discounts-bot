@@ -1,0 +1,152 @@
+"""Filling a topic from the offers the database already holds, the moment it is made or changed."""
+
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from decimal import Decimal
+
+import pytest
+from sqlmodel import delete
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from src.config import get_engine
+from src.persistency.models import Product, Topic
+from src.use_cases.products.sync_products import ScrapedProduct
+from src.use_cases.topics.backfill_topic import BackfillTopicCommand
+from src.use_cases.topics.create_topic import CreateTopicCommand
+from src.use_cases.topics.dependencies import (
+    backfill_topic_handler,
+    create_topic_handler,
+    select_topic_offers_handler,
+    update_topic_handler,
+)
+from src.use_cases.topics.select_topic_offers import SelectTopicOffersCommand
+from src.use_cases.topics.update_topic import UpdateTopicCommand
+
+CHAT = -1001234567890
+THREAD = 11
+
+
+@pytest.fixture
+async def session() -> AsyncIterator[AsyncSession]:
+    async with AsyncSession(get_engine(), expire_on_commit=False) as s:
+        await s.exec(delete(Topic))
+        await s.exec(delete(Product))
+        await s.commit()
+        yield s
+
+
+async def save_product(
+    session: AsyncSession,
+    sku: str,
+    price: str,
+    list_price: str = "100",
+    category: str = "Tecnologia/Laptops",
+) -> None:
+    session.add(
+        Product(
+            store="plazavea",
+            sku=sku,
+            name=f"Producto {sku}",
+            url=f"https://example.com/{sku}",
+            category=category,
+            price=Decimal(price),
+            list_price=Decimal(list_price),
+            updated_at=datetime.now(UTC),
+        )
+    )
+    await session.commit()
+
+
+async def create_topic(
+    session: AsyncSession, low: int = 60, high: int = 99, words: tuple[str, ...] = ("tecnologia",)
+) -> None:
+    command = CreateTopicCommand(
+        chat_id=CHAT,
+        thread_id=THREAD,
+        name="Tema",
+        min_percent=low,
+        max_percent=high,
+        categories=words,
+    )
+    await create_topic_handler(session).handle(command)
+
+
+async def backfill(session: AsyncSession) -> list[str] | None:
+    """The names the topic gets now, or None when there is nothing to publish."""
+    offers = await backfill_topic_handler(session).handle(
+        BackfillTopicCommand(chat_id=CHAT, thread_id=THREAD)
+    )
+    return None if offers is None else [p.name for p in offers.products]
+
+
+async def test_a_new_topic_gets_the_best_offers_already_saved(session: AsyncSession) -> None:
+    await save_product(session, "b", "30")  # 70% off
+    await save_product(session, "a", "10")  # 90% off
+    await save_product(session, "wrong-category", "10", category="Bebidas/Gaseosas")
+    await save_product(session, "too-small", "50")  # 50% off: under the range
+    await save_product(session, "no-discount", "100")
+    await create_topic(session)
+
+    assert await backfill(session) == ["Producto a", "Producto b"]
+
+
+async def test_the_offers_are_not_sent_a_second_time(session: AsyncSession) -> None:
+    await save_product(session, "a", "10")
+    await create_topic(session)
+
+    assert await backfill(session) == ["Producto a"]
+    assert await backfill(session) is None
+
+
+async def test_a_topic_gets_a_few_offers_at_a_time(session: AsyncSession) -> None:
+    for n in range(12):  # 99% down to 88% off
+        await save_product(session, f"p{n:02d}", str(n + 1))
+    await create_topic(session)
+
+    assert await backfill(session) == [f"Producto p{n:02d}" for n in range(8)]
+    assert await backfill(session) == [f"Producto p{n:02d}" for n in range(8, 12)]
+
+
+async def test_what_a_scraping_round_published_is_not_repeated(session: AsyncSession) -> None:
+    await save_product(session, "a", "10")
+    await create_topic(session)
+    scraped = ScrapedProduct(
+        store="plazavea",
+        sku="a",
+        name="Producto a",
+        url="https://example.com/a",
+        category="Tecnologia/Laptops",
+        price=Decimal("10"),
+        list_price=Decimal("100"),
+    )
+    await select_topic_offers_handler(session).handle(SelectTopicOffersCommand(products=[scraped]))
+
+    assert await backfill(session) is None
+
+
+async def test_a_discount_that_rounds_into_the_range_counts(session: AsyncSession) -> None:
+    await save_product(session, "edge", "41", list_price="200")  # 79.5% off, shown as -80%
+    await create_topic(session, 80, 99)
+
+    assert await backfill(session) == ["Producto edge"]
+
+
+async def test_a_topic_with_no_words_skips_a_product_with_no_category(
+    session: AsyncSession,
+) -> None:
+    await save_product(session, "lost", "10", category="")
+    await create_topic(session, words=())
+
+    assert await backfill(session) is None
+
+
+async def test_a_paused_or_unknown_topic_gets_nothing(session: AsyncSession) -> None:
+    await save_product(session, "a", "10")
+    assert await backfill(session) is None  # no topic yet
+
+    await create_topic(session)
+    await update_topic_handler(session).handle(
+        UpdateTopicCommand(chat_id=CHAT, thread_id=THREAD, enabled=False)
+    )
+
+    assert await backfill(session) is None
