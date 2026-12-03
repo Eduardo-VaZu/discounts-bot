@@ -4,8 +4,9 @@ from collections.abc import Sequence
 from decimal import Decimal
 from html import escape
 
-from src.use_cases.products import ProductContract
+from src.use_cases.products import ProductContract, percent_off
 from src.use_cases.products.sync_products import PriceChange
+from src.use_cases.topics import TopicContract
 
 # A message holds 4096 characters: 8 blocks with a name cut at 90 stay far under it.
 DROPS_SHOWN = 8
@@ -19,7 +20,8 @@ def start_text() -> str:
         "/buscar <texto>: buscar un producto\n"
         "/ofertas <categoría>: los productos en descuento de una categoría\n"
         "/categorias: elige una categoría y mira sus ofertas\n"
-        "/excel [categoría]: las ofertas en una hoja de Excel"
+        "/excel [categoría]: las ofertas en una hoja de Excel\n"
+        "/temas: los temas de un grupo (los administradores los gestionan con /tema)"
     )
 
 
@@ -51,6 +53,54 @@ def products_text(products: Sequence[ProductContract]) -> str:
     )
 
 
+def topic_usage_text() -> str:
+    return (
+        "Temas de este grupo (solo administradores):\n"
+        "/tema crear 80-99 Tecno: tecnologia, computo\n"
+        "/tema editar <hilo> 70-79 Tecno: tecnologia\n"
+        "/tema pausar <hilo> · /tema reanudar <hilo>\n"
+        "/tema borrar <hilo>\n"
+        "/temas: los temas y su <hilo>\n"
+        "El primer número es el tramo de descuento; sin categorías, el tema toma todas."
+    )
+
+
+def not_a_forum_text() -> str:
+    return "Este chat no tiene Temas activados: actívalos en los ajustes del grupo y reintenta."
+
+
+def admins_only_text() -> str:
+    return "Solo los administradores del grupo pueden gestionar los temas."
+
+
+def topic_not_found_text() -> str:
+    return "No encontré ese tema: mira su número con /temas."
+
+
+def topic_failed_text(reason: str) -> str:
+    return (
+        f"Telegram no lo permitió: {reason}\n"
+        "El bot debe ser administrador con permiso para gestionar temas "
+        "(y para borrar mensajes, si borras un tema)."
+    )
+
+
+def topic_line(topic: TopicContract) -> str:
+    words = ", ".join(topic.categories) or "todas las categorías"
+    state = "activo" if topic.enabled else "pausado"
+    return f"{topic.thread_id} · {topic.name} · {words} · {state}"
+
+
+def topic_saved_text(topic: TopicContract) -> str:
+    return f"Listo:\n{topic_line(topic)}"
+
+
+def topics_text(topics: Sequence[TopicContract]) -> str:
+    if not topics:
+        return "Este chat no tiene temas todavía: crea uno con /tema crear 80-99 Tecno: tecnologia"
+    return "\n".join(topic_line(t) for t in topics)
+
+
 def categories_prompt_text() -> str:
     return "Elige una categoría para ver sus ofertas:"
 
@@ -70,10 +120,6 @@ def offer_block(product: ProductContract) -> str:
     """One offer as Telegram HTML: a block of the /ofertas text."""
     percent = percent_off(product.list_price, product.price)
     return block(product, f"<b>-{percent}%</b> ", product.list_price)
-
-
-def percent_off(before: Decimal, now: Decimal) -> int:
-    return round((before - now) / before * 100)
 
 
 def plain_block(product: ProductContract) -> str:

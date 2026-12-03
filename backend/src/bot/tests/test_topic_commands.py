@@ -1,0 +1,227 @@
+from unittest.mock import AsyncMock, MagicMock
+
+from aiogram.exceptions import TelegramBadRequest
+
+from src.bot.messages import (
+    admins_only_text,
+    not_a_forum_text,
+    topic_failed_text,
+    topic_not_found_text,
+    topic_saved_text,
+    topic_usage_text,
+    topics_text,
+)
+from src.bot.topic_router import topic, topics
+from src.use_cases.topics import TopicContract
+from src.use_cases.topics.create_topic import CreateTopicCommand
+from src.use_cases.topics.delete_topic import DeleteTopicCommand
+from src.use_cases.topics.list_topics import ListTopicsQuery
+from src.use_cases.topics.update_topic import UpdateTopicCommand
+
+CHAT = -1001234567890
+
+
+def saved(thread_id: int = 45, enabled: bool = True) -> TopicContract:
+    return TopicContract(
+        chat_id=CHAT,
+        thread_id=thread_id,
+        name="80 a 99% Tecno",
+        min_percent=80,
+        max_percent=99,
+        categories=["tecnologia"],
+        enabled=enabled,
+    )
+
+
+class Fixture:
+    """A forum group where an administrator types a command."""
+
+    def __init__(self, args: str | None) -> None:
+        self.message, self.command, self.bot = AsyncMock(), AsyncMock(), AsyncMock()
+        self.message.chat.id = CHAT
+        self.message.chat.is_forum = True
+        self.message.from_user.id = 5
+        self.bot.get_chat_member.return_value.status = "administrator"
+        self.bot.create_forum_topic.return_value.message_thread_id = 45
+        self.command.args = args
+        self.create_topic, self.update_topic = AsyncMock(), AsyncMock()
+        self.delete_topic = AsyncMock()
+        self.create_topic.return_value = saved()
+        self.update_topic.return_value = saved()
+        self.delete_topic.return_value = True
+
+    async def run(self) -> None:
+        await topic(
+            self.message,
+            self.command,
+            self.bot,
+            self.create_topic,
+            self.update_topic,
+            self.delete_topic,
+        )
+
+    @property
+    def answer(self) -> str:
+        return self.message.answer.call_args.args[0]
+
+    def nothing_was_changed(self) -> None:
+        self.bot.create_forum_topic.assert_not_called()
+        self.bot.edit_forum_topic.assert_not_called()
+        self.bot.delete_forum_topic.assert_not_called()
+        self.create_topic.assert_not_called()
+        self.update_topic.assert_not_called()
+        self.delete_topic.assert_not_called()
+
+
+async def test_create_makes_the_telegram_topic_and_saves_its_rules() -> None:
+    f = Fixture("crear 80-99 Tecno: tecnologia")
+
+    await f.run()
+
+    f.bot.create_forum_topic.assert_awaited_once_with(chat_id=CHAT, name="80 a 99% Tecno")
+    f.create_topic.assert_awaited_once_with(
+        CreateTopicCommand(
+            chat_id=CHAT,
+            thread_id=45,
+            name="80 a 99% Tecno",
+            min_percent=80,
+            max_percent=99,
+            categories=("tecnologia",),
+        )
+    )
+    assert f.answer == topic_saved_text(saved())
+
+
+async def test_a_chat_that_is_not_a_forum_gets_no_topic() -> None:
+    f = Fixture("crear 80-99 Tecno")
+    f.message.chat.is_forum = None
+
+    await f.run()
+
+    f.nothing_was_changed()
+    assert f.answer == not_a_forum_text()
+
+
+async def test_only_administrators_manage_topics() -> None:
+    f = Fixture("crear 80-99 Tecno")
+    f.bot.get_chat_member.return_value.status = "member"
+
+    await f.run()
+
+    f.nothing_was_changed()
+    assert f.answer == admins_only_text()
+
+
+async def test_a_bad_spec_shows_the_usage_and_changes_nothing() -> None:
+    f = Fixture("crear 99-80 Tecno")
+
+    await f.run()
+
+    f.nothing_was_changed()
+    assert f.answer == topic_usage_text()
+
+
+async def test_no_action_or_an_unknown_one_shows_the_usage() -> None:
+    for args in (None, "", "bailar"):
+        f = Fixture(args)
+
+        await f.run()
+
+        f.nothing_was_changed()
+        assert f.answer == topic_usage_text()
+
+
+async def test_when_telegram_refuses_the_topic_nothing_is_saved() -> None:
+    f = Fixture("crear 80-99 Tecno")
+    f.bot.create_forum_topic.side_effect = TelegramBadRequest(
+        method=MagicMock(), message="not enough rights to create a topic"
+    )
+
+    await f.run()
+
+    f.create_topic.assert_not_called()
+    assert f.answer == topic_failed_text("not enough rights to create a topic")
+
+
+async def test_edit_changes_the_rules_and_renames_the_telegram_topic() -> None:
+    f = Fixture("editar 45 70-79 Tecno: laptops")
+
+    await f.run()
+
+    f.update_topic.assert_awaited_once_with(
+        UpdateTopicCommand(
+            chat_id=CHAT,
+            thread_id=45,
+            name="70 a 79% Tecno",
+            min_percent=70,
+            max_percent=79,
+            categories=("laptops",),
+        )
+    )
+    f.bot.edit_forum_topic.assert_awaited_once_with(
+        chat_id=CHAT, message_thread_id=45, name="70 a 79% Tecno"
+    )
+    assert f.answer == topic_saved_text(saved())
+
+
+async def test_editing_an_unknown_topic_does_not_touch_telegram() -> None:
+    f = Fixture("editar 404 70-79 Tecno")
+    f.update_topic.return_value = None
+
+    await f.run()
+
+    f.bot.edit_forum_topic.assert_not_called()
+    assert f.answer == topic_not_found_text()
+
+
+async def test_pause_and_resume_only_flip_the_switch() -> None:
+    for action, enabled in (("pausar", False), ("reanudar", True)):
+        f = Fixture(f"{action} 45")
+        f.update_topic.return_value = saved(enabled=enabled)
+
+        await f.run()
+
+        f.update_topic.assert_awaited_once_with(
+            UpdateTopicCommand(chat_id=CHAT, thread_id=45, enabled=enabled)
+        )
+        f.bot.edit_forum_topic.assert_not_called()
+        assert f.answer == topic_saved_text(saved(enabled=enabled))
+
+
+async def test_a_thread_that_is_not_a_number_shows_the_usage() -> None:
+    f = Fixture("pausar tecno")
+
+    await f.run()
+
+    f.nothing_was_changed()
+    assert f.answer == topic_usage_text()
+
+
+async def test_delete_forgets_the_rules_and_removes_the_telegram_topic() -> None:
+    f = Fixture("borrar 45")
+
+    await f.run()
+
+    f.delete_topic.assert_awaited_once_with(DeleteTopicCommand(chat_id=CHAT, thread_id=45))
+    f.bot.delete_forum_topic.assert_awaited_once_with(chat_id=CHAT, message_thread_id=45)
+
+
+async def test_deleting_an_unknown_topic_does_not_touch_telegram() -> None:
+    f = Fixture("borrar 404")
+    f.delete_topic.return_value = False
+
+    await f.run()
+
+    f.bot.delete_forum_topic.assert_not_called()
+    assert f.answer == topic_not_found_text()
+
+
+async def test_topics_lists_the_topics_of_the_chat() -> None:
+    message, list_topics = AsyncMock(), AsyncMock()
+    message.chat.id = CHAT
+    list_topics.return_value = [saved()]
+
+    await topics(message, list_topics)
+
+    list_topics.assert_awaited_once_with(ListTopicsQuery(chat_id=CHAT))
+    assert message.answer.call_args.args[0] == topics_text([saved()])

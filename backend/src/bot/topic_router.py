@@ -1,0 +1,151 @@
+"""The commands that configure the topics of a forum group: /tema and /temas. An edge, like
+telegram_router: it reads the message, makes the topic in Telegram, calls a use case and answers
+with a text from messages.py."""
+
+from collections.abc import Awaitable, Callable
+
+from aiogram import Bot, Router
+from aiogram.enums import ChatMemberStatus
+from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import Command, CommandObject
+from aiogram.types import Message
+
+from src.bot.allowed_chat import allowed_chat
+from src.bot.messages import (
+    admins_only_text,
+    not_a_forum_text,
+    topic_failed_text,
+    topic_not_found_text,
+    topic_saved_text,
+    topic_usage_text,
+    topics_text,
+)
+from src.bot.topic_args import parse_topic_spec, topic_title
+from src.use_cases.topics import TopicContract
+from src.use_cases.topics.create_topic import CreateTopicCommand
+from src.use_cases.topics.delete_topic import DeleteTopicCommand
+from src.use_cases.topics.list_topics import ListTopicsQuery
+from src.use_cases.topics.update_topic import UpdateTopicCommand
+
+# Given by the worker to the dispatcher; aiogram passes it to a handler by its name.
+type CreateTopic = Callable[[CreateTopicCommand], Awaitable[TopicContract]]
+type UpdateTopic = Callable[[UpdateTopicCommand], Awaitable[TopicContract | None]]
+type DeleteTopic = Callable[[DeleteTopicCommand], Awaitable[bool]]
+type ListTopics = Callable[[ListTopicsQuery], Awaitable[list[TopicContract]]]
+
+router = Router()
+router.message.filter(allowed_chat)
+
+
+@router.message(Command("tema"))
+async def topic(
+    message: Message,
+    command: CommandObject,
+    bot: Bot,
+    create_topic: CreateTopic,
+    update_topic: UpdateTopic,
+    delete_topic: DeleteTopic,
+) -> None:
+    if not message.chat.is_forum:
+        await message.answer(not_a_forum_text())
+        return
+    if not await is_admin(message, bot):
+        await message.answer(admins_only_text())
+        return
+    action, _, text = (command.args or "").strip().partition(" ")
+    try:
+        match action.lower():
+            case "crear":
+                await create(message, bot, text, create_topic)
+            case "editar":
+                await edit(message, bot, text, update_topic)
+            case "pausar":
+                await switch(message, text, update_topic, enabled=False)
+            case "reanudar":
+                await switch(message, text, update_topic, enabled=True)
+            case "borrar":
+                await remove(message, bot, text, delete_topic)
+            case _:
+                await message.answer(topic_usage_text())
+    except TelegramAPIError as error:
+        # Usually the bot lacks the right to manage topics: the answer says so.
+        await message.answer(topic_failed_text(error.message))
+
+
+@router.message(Command("temas"))
+async def topics(message: Message, list_topics: ListTopics) -> None:
+    await message.answer(topics_text(await list_topics(ListTopicsQuery(chat_id=message.chat.id))))
+
+
+async def is_admin(message: Message, bot: Bot) -> bool:
+    if message.from_user is None:
+        return False
+    member = await bot.get_chat_member(message.chat.id, message.from_user.id)
+    return member.status in (ChatMemberStatus.CREATOR, ChatMemberStatus.ADMINISTRATOR)
+
+
+async def create(message: Message, bot: Bot, text: str, create_topic: CreateTopic) -> None:
+    spec = parse_topic_spec(text)
+    if spec is None:
+        await message.answer(topic_usage_text())
+        return
+    title = topic_title(spec)
+    # The topic first: its thread id is what the rules are saved under.
+    forum_topic = await bot.create_forum_topic(chat_id=message.chat.id, name=title)
+    saved = await create_topic(
+        CreateTopicCommand(
+            chat_id=message.chat.id,
+            thread_id=forum_topic.message_thread_id,
+            name=title,
+            min_percent=spec.min_percent,
+            max_percent=spec.max_percent,
+            categories=spec.categories,
+        )
+    )
+    await message.answer(topic_saved_text(saved))
+
+
+async def edit(message: Message, bot: Bot, text: str, update_topic: UpdateTopic) -> None:
+    thread, _, spec_text = text.strip().partition(" ")
+    spec = parse_topic_spec(spec_text)
+    if not thread.isdecimal() or spec is None:
+        await message.answer(topic_usage_text())
+        return
+    title = topic_title(spec)
+    updated = await update_topic(
+        UpdateTopicCommand(
+            chat_id=message.chat.id,
+            thread_id=int(thread),
+            name=title,
+            min_percent=spec.min_percent,
+            max_percent=spec.max_percent,
+            categories=spec.categories,
+        )
+    )
+    if updated is None:
+        await message.answer(topic_not_found_text())
+        return
+    await bot.edit_forum_topic(chat_id=message.chat.id, message_thread_id=int(thread), name=title)
+    await message.answer(topic_saved_text(updated))
+
+
+async def switch(message: Message, text: str, update_topic: UpdateTopic, enabled: bool) -> None:
+    thread = text.strip()
+    if not thread.isdecimal():
+        await message.answer(topic_usage_text())
+        return
+    updated = await update_topic(
+        UpdateTopicCommand(chat_id=message.chat.id, thread_id=int(thread), enabled=enabled)
+    )
+    await message.answer(topic_not_found_text() if updated is None else topic_saved_text(updated))
+
+
+async def remove(message: Message, bot: Bot, text: str, delete_topic: DeleteTopic) -> None:
+    thread = text.strip()
+    if not thread.isdecimal():
+        await message.answer(topic_usage_text())
+        return
+    if not await delete_topic(DeleteTopicCommand(chat_id=message.chat.id, thread_id=int(thread))):
+        await message.answer(topic_not_found_text())
+        return
+    await bot.delete_forum_topic(chat_id=message.chat.id, message_thread_id=int(thread))

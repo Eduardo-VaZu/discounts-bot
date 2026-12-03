@@ -1,0 +1,30 @@
+"""Builds this group's handlers from the ports, given a session."""
+
+from sqlmodel.ext.asyncio.session import AsyncSession
+
+from src.persistency.dependencies import topic_repository, unit_of_work
+from src.use_cases.topics.create_topic import CreateTopicHandler
+from src.use_cases.topics.delete_topic import DeleteTopicHandler
+from src.use_cases.topics.list_topics import ListTopicsHandler
+from src.use_cases.topics.select_topic_offers import SelectTopicOffersHandler
+from src.use_cases.topics.update_topic import UpdateTopicHandler
+
+
+def create_topic_handler(session: AsyncSession) -> CreateTopicHandler:
+    return CreateTopicHandler(unit_of_work(session))
+
+
+def update_topic_handler(session: AsyncSession) -> UpdateTopicHandler:
+    return UpdateTopicHandler(unit_of_work(session))
+
+
+def delete_topic_handler(session: AsyncSession) -> DeleteTopicHandler:
+    return DeleteTopicHandler(unit_of_work(session))
+
+
+def list_topics_handler(session: AsyncSession) -> ListTopicsHandler:
+    return ListTopicsHandler(topic_repository(session))
+
+
+def select_topic_offers_handler(session: AsyncSession) -> SelectTopicOffersHandler:
+    return SelectTopicOffersHandler(unit_of_work(session))

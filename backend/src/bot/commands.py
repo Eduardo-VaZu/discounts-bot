@@ -9,6 +9,8 @@ COMMANDS = [
     BotCommand(command="excel", description="Las ofertas en una hoja de Excel"),
     BotCommand(command="buscar", description="Buscar un producto: /buscar televisor"),
     BotCommand(command="tiendas", description="Las tiendas que reviso"),
+    BotCommand(command="temas", description="Los temas de este grupo y sus reglas"),
+    BotCommand(command="tema", description="Gestionar temas (admins): /tema crear 80-99 Tecno"),
     BotCommand(command="start", description="Recibir avisos de bajadas de precio"),
     BotCommand(command="stop", description="Dejar de recibir avisos"),
 ]

@@ -3,6 +3,7 @@ healthcheck reads, in one process. Like main.py for the app, it only wires thing
 
 import asyncio
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -12,7 +13,8 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.bot import router
 from src.bot.commands import COMMANDS
-from src.bot.messages import price_drops_text
+from src.bot.messages import offers_text, price_drops_text
+from src.bot.topic_router import router as topic_router
 from src.config import get_engine, get_settings
 from src.notifications import Notifier
 from src.notifications.log_notifier_adapter import LogNotifierAdapter
@@ -38,6 +40,19 @@ from src.use_cases.subscribers.dependencies import (
 from src.use_cases.subscribers.list_subscribers import ListSubscribersQuery
 from src.use_cases.subscribers.subscribe_chat import SubscribeChatCommand
 from src.use_cases.subscribers.unsubscribe_chat import UnsubscribeChatCommand
+from src.use_cases.topics import TopicContract
+from src.use_cases.topics.create_topic import CreateTopicCommand
+from src.use_cases.topics.delete_topic import DeleteTopicCommand
+from src.use_cases.topics.dependencies import (
+    create_topic_handler,
+    delete_topic_handler,
+    list_topics_handler,
+    select_topic_offers_handler,
+    update_topic_handler,
+)
+from src.use_cases.topics.list_topics import ListTopicsQuery
+from src.use_cases.topics.select_topic_offers import SelectTopicOffersCommand
+from src.use_cases.topics.update_topic import UpdateTopicCommand
 
 logger = logging.getLogger("worker")
 HEARTBEAT = Path("/tmp/worker-heartbeat")
@@ -60,22 +75,30 @@ async def heartbeat() -> None:
         await asyncio.sleep(30)
 
 
-async def scrape_round(notifier: Notifier) -> None:
+async def scrape_round(notifier: Notifier, allowed: Sequence[int]) -> None:
     async with new_http_client() as http:
         # Each batch is saved as it comes: the bot sees a department as soon as it is read.
         async for products in scrape_all(STORES, http):
             async with AsyncSession(get_engine(), expire_on_commit=False) as session:
                 changes = await sync_products_handler(session).handle(SyncProductsCommand(products))
+                topic_offers = await select_topic_offers_handler(session).handle(
+                    SelectTopicOffersCommand(products)
+                )
             # One message per batch, never one per product: the chats are not flooded.
             if (text := price_drops_text(changes)) is not None:
                 await notifier.notify(text)
+            # One message per topic and batch too; a chat off the allowed list gets nothing.
+            for batch in topic_offers:
+                if not allowed or batch.chat_id in allowed:
+                    text = offers_text(batch.products)
+                    await notifier.notify_topic(batch.chat_id, batch.thread_id, text)
 
 
-async def scrape_forever(notifier: Notifier, interval_minutes: int) -> None:
+async def scrape_forever(notifier: Notifier, interval_minutes: int, allowed: Sequence[int]) -> None:
     while True:
         # A failed round (the database restarting, say) is logged; the next one runs on time.
         try:
-            await scrape_round(notifier)
+            await scrape_round(notifier, allowed)
         except Exception:
             logger.exception("scraping round failed")
         await asyncio.sleep(interval_minutes * 60)
@@ -106,6 +129,26 @@ async def unsubscribe_chat(command: UnsubscribeChatCommand) -> None:
         await unsubscribe_chat_handler(session).handle(command)
 
 
+async def create_topic(command: CreateTopicCommand) -> TopicContract:
+    async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+        return await create_topic_handler(session).handle(command)
+
+
+async def update_topic(command: UpdateTopicCommand) -> TopicContract | None:
+    async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+        return await update_topic_handler(session).handle(command)
+
+
+async def delete_topic(command: DeleteTopicCommand) -> bool:
+    async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+        return await delete_topic_handler(session).handle(command)
+
+
+async def list_topics(query: ListTopicsQuery) -> list[TopicContract]:
+    async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+        return await list_topics_handler(session).handle(query)
+
+
 async def forget_chat(chat_id: int) -> None:
     await unsubscribe_chat(UnsubscribeChatCommand(chat_id=chat_id))
 
@@ -118,7 +161,7 @@ async def main() -> None:
     interval = settings.scrape_interval_minutes
     if not settings.telegram_bot_token:
         logger.warning("TELEGRAM_BOT_TOKEN is empty: no bot, the price changes are only logged")
-        await asyncio.gather(heartbeat(), scrape_forever(LogNotifierAdapter(), interval))
+        await asyncio.gather(heartbeat(), scrape_forever(LogNotifierAdapter(), interval, ()))
         return
     allowed = settings.telegram_chat_ids
     # The chats of the list get the price changes with no /start; saving them again is harmless.
@@ -143,10 +186,17 @@ async def main() -> None:
         list_categories=list_categories,
         subscribe_chat=subscribe_chat,
         unsubscribe_chat=unsubscribe_chat,
+        create_topic=create_topic,
+        update_topic=update_topic,
+        delete_topic=delete_topic,
+        list_topics=list_topics,
     )
     dispatcher.include_router(router)
+    dispatcher.include_router(topic_router)
     notifier = TelegramNotifierAdapter(bot, subscribed_chats, forget_chat)
-    await asyncio.gather(heartbeat(), scrape_forever(notifier, interval), poll(dispatcher, bot))
+    await asyncio.gather(
+        heartbeat(), scrape_forever(notifier, interval, allowed), poll(dispatcher, bot)
+    )
 
 
 if __name__ == "__main__":

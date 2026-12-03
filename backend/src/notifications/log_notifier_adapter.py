@@ -10,3 +10,6 @@ class LogNotifierAdapter(Notifier):
 
     async def notify(self, text: str) -> None:
         logger.info("%s", text)
+
+    async def notify_topic(self, chat_id: int, thread_id: int, text: str) -> None:
+        logger.info("topic %s of chat %s: %s", thread_id, chat_id, text)
