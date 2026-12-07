@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from decimal import Decimal
 
 import pytest
+from sqlalchemy import event
 from sqlmodel import delete
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -48,6 +49,47 @@ async def session() -> AsyncIterator[AsyncSession]:
         await s.exec(delete(Product))
         await s.commit()
         yield s
+
+
+async def statements_of_a_sync(session: AsyncSession, products: list[ScrapedProduct]) -> int:
+    count = 0
+
+    def count_statement(*_args: object) -> None:
+        nonlocal count
+        count += 1
+
+    engine = get_engine().sync_engine
+    event.listen(engine, "before_cursor_execute", count_statement)
+    try:
+        await sync_products_handler(session).handle(SyncProductsCommand(products))
+    finally:
+        event.remove(engine, "before_cursor_execute", count_statement)
+    return count
+
+
+def products_named(prefix: str, how_many: int, price: str) -> list[ScrapedProduct]:
+    return [scraped(price, name=f"{prefix}{n}") for n in range(how_many)]
+
+
+async def test_the_statements_of_a_sync_do_not_grow_with_the_new_products(
+    session: AsyncSession,
+) -> None:
+    few = await statements_of_a_sync(session, products_named("a", 3, "100"))
+    many = await statements_of_a_sync(session, products_named("b", 60, "100"))
+
+    assert many == few
+
+
+async def test_the_statements_of_a_sync_do_not_grow_with_the_changed_products(
+    session: AsyncSession,
+) -> None:
+    await statements_of_a_sync(session, products_named("a", 3, "100"))
+    await statements_of_a_sync(session, products_named("b", 60, "100"))
+
+    few = await statements_of_a_sync(session, products_named("a", 3, "90"))
+    many = await statements_of_a_sync(session, products_named("b", 60, "90"))
+
+    assert many == few
 
 
 async def test_a_new_product_is_saved_with_no_change(session: AsyncSession) -> None:

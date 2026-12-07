@@ -22,6 +22,7 @@ class SyncProductsHandler(Handler[SyncProductsCommand, list[PriceChange]]):
         async def work(repositories: Repositories) -> list[PriceChange]:
             now = datetime.now(UTC)
             changes: list[PriceChange] = []
+            to_save: list[Product] = []
             # One query per chunk of skus, not one per product: a department has thousands.
             saved: dict[tuple[str, str], Product] = {}
             for store in {p.store for p in message.products}:
@@ -33,18 +34,21 @@ class SyncProductsHandler(Handler[SyncProductsCommand, list[PriceChange]]):
                 product = saved.get((scraped.store, scraped.sku))
                 if product is None:
                     created = Product(**scraped.model_dump(), updated_at=now)
-                    saved[(scraped.store, scraped.sku)] = await repositories.products.save(created)
+                    saved[(scraped.store, scraped.sku)] = created
+                    to_save.append(created)
                     continue
                 old_price = product.price
                 product.name, product.url, product.price = scraped.name, scraped.url, scraped.price
                 product.category, product.list_price = scraped.category, scraped.list_price
                 product.image_url, product.cart_url = scraped.image_url, scraped.cart_url
                 product.updated_at = now
-                await repositories.products.save(product)
+                to_save.append(product)
                 if old_price != scraped.price:
                     changes.append(
                         PriceChange(product=to_product_contract(product), old_price=old_price)
                     )
+            # One flush for the whole batch, not one round trip per product.
+            await repositories.products.save_all(to_save)
             return changes
 
         return await self._unit_of_work.execute(work)

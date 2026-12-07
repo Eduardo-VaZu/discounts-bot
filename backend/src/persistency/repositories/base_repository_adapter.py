@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from uuid import UUID
 
 from sqlmodel import SQLModel, select
@@ -21,3 +22,7 @@ class BaseRepositoryAdapter[TModel: SQLModel](BaseRepository[TModel]):
         self._session.add(model)
         await self._session.flush()  # never commit here: the unit of work does
         return model
+
+    async def save_all(self, models: Sequence[TModel]) -> None:
+        self._session.add_all(models)
+        await self._session.flush()  # one flush: SQLAlchemy batches the inserts and updates
