@@ -10,6 +10,9 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.config import get_engine
 from src.persistency.models import Product, Topic
+from src.persistency.repositories.product.product_repository_adapter import (
+    ProductRepositoryAdapter,
+)
 from src.use_cases.products.sync_products import ScrapedProduct
 from src.use_cases.topics.backfill_topic import BackfillTopicCommand
 from src.use_cases.topics.create_topic import CreateTopicCommand
@@ -129,6 +132,23 @@ async def test_a_discount_that_rounds_into_the_range_counts(session: AsyncSessio
     await create_topic(session, 80, 99)
 
     assert await backfill(session) == ["Producto edge"]
+
+
+async def test_a_discount_that_rounds_down_into_the_range_counts(session: AsyncSession) -> None:
+    # 80.5% off is shown as -80% (half to even): the SQL shortlist must not drop it at the top.
+    await save_product(session, "edge", "39", list_price="200")
+    await create_topic(session, 60, 80)
+
+    assert await backfill(session) == ["Producto edge"]
+
+
+async def test_a_word_with_a_wildcard_character_matches_literally(session: AsyncSession) -> None:
+    await save_product(session, "plain", "10", category="Oferta 50 Tecnologia")
+    await save_product(session, "literal", "10", category="Oferta 50% Tecnologia")
+
+    found = await ProductRepositoryAdapter(session).find_discounted_between(1, 99, ["50%"], 10)
+
+    assert [p.sku for p in found] == ["literal"]
 
 
 async def test_a_topic_with_no_words_skips_a_product_with_no_category(

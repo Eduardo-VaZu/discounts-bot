@@ -90,6 +90,27 @@ async def test_the_cart_link_adds_the_item_of_the_seller_that_sells_it() -> None
     )
 
 
+async def test_the_cart_link_skips_the_items_and_sellers_that_cannot_be_bought() -> None:
+    listing = product("1", 9, 10)
+    buyable = listing["items"][0]["sellers"][0]
+    buyable["sellerId"] = "2"
+    unavailable = {
+        "sellerId": "9",
+        "commertialOffer": {"Price": 5, "ListPrice": 10, "IsAvailable": False},
+    }
+    listing["items"] = [
+        {"itemId": "item-a", "images": [], "sellers": [unavailable]},
+        {"itemId": "item-b", "images": [], "sellers": [unavailable, buyable]},
+    ]
+
+    found = await scrape({"C:/2/": [listing]})
+
+    assert found[0].cart_url == (
+        "https://www.plazavea.com.pe/checkout/cart/add?sku=item-b&qty=1&seller=2&sc=1"
+    )
+    assert found[0].price == Decimal(9)
+
+
 async def test_a_no_break_space_in_the_link_is_encoded_so_the_link_works() -> None:
     spaced = product("1", 9, 10)
     spaced["link"] = "https://www.plazavea.com.pe/hey-fit\u00a0soda-lata/p"  # a no-break space

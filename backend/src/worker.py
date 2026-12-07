@@ -3,7 +3,7 @@ healthcheck reads, in one process. Like main.py for the app, it only wires thing
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -83,12 +83,14 @@ async def scrape_round(notifier: Notifier, allowed: Sequence[int]) -> None:
         async for products in scrape_all(STORES, http):
             async with AsyncSession(get_engine(), expire_on_commit=False) as session:
                 changes = await sync_products_handler(session).handle(SyncProductsCommand(products))
+            # One message per batch, never one per product: the chats are not flooded. It goes
+            # before the topics: the price change is saved and never detected again.
+            if (text := price_drops_text(changes)) is not None:
+                await notifier.notify(text)
+            async with AsyncSession(get_engine(), expire_on_commit=False) as session:
                 topic_offers = await select_topic_offers_handler(session).handle(
                     SelectTopicOffersCommand(products)
                 )
-            # One message per batch, never one per product: the chats are not flooded.
-            if (text := price_drops_text(changes)) is not None:
-                await notifier.notify(text)
             # One message per topic and batch too; a chat off the allowed list gets nothing.
             for batch in topic_offers:
                 if not allowed or batch.chat_id in allowed:
@@ -160,6 +162,25 @@ async def forget_chat(chat_id: int) -> None:
     await unsubscribe_chat(UnsubscribeChatCommand(chat_id=chat_id))
 
 
+def dispatcher_data(
+    allowed: Sequence[int], fill_topic: Callable[[int, int], Awaitable[None]]
+) -> dict[str, object]:
+    """What aiogram gives the handlers, by the name of their parameter."""
+    return {
+        "allowed_chat_ids": allowed,
+        "search_products": search_products,
+        "search_discounted_products": search_discounted_products,
+        "list_categories": list_categories,
+        "subscribe_chat": subscribe_chat,
+        "unsubscribe_chat": unsubscribe_chat,
+        "create_topic": create_topic,
+        "update_topic": update_topic,
+        "delete_topic": delete_topic,
+        "list_topics": list_topics,
+        "fill_topic": fill_topic,
+    }
+
+
 async def main() -> None:
     settings = get_settings()
     logging.basicConfig(level=settings.log_level.upper())
@@ -196,19 +217,8 @@ async def main() -> None:
                 offers.chat_id, offers.thread_id, offers_text(offers.products)
             )
 
-    dispatcher = Dispatcher(
-        allowed_chat_ids=allowed,
-        search_products=search_products,
-        search_discounted_products=search_discounted_products,
-        list_categories=list_categories,
-        subscribe_chat=subscribe_chat,
-        unsubscribe_chat=unsubscribe_chat,
-        create_topic=create_topic,
-        update_topic=update_topic,
-        delete_topic=delete_topic,
-        list_topics=list_topics,
-        fill_topic=fill_topic,
-    )
+    dispatcher = Dispatcher()
+    dispatcher.workflow_data.update(dispatcher_data(allowed, fill_topic))
     dispatcher.include_router(router)
     dispatcher.include_router(topic_router)
     await asyncio.gather(

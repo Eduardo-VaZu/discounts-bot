@@ -170,6 +170,43 @@ async def test_edit_changes_the_rules_and_renames_the_telegram_topic() -> None:
     f.fill_topic.assert_awaited_once_with(CHAT, 45)
 
 
+async def test_editing_only_the_words_keeps_the_title_and_still_fills_the_topic() -> None:
+    f = Fixture("editar 45 80-99 Tecno: laptops")
+    # Same range and label as before: Telegram refuses a rename that changes nothing.
+    f.bot.edit_forum_topic.side_effect = TelegramBadRequest(
+        method=MagicMock(), message="Bad Request: TOPIC_NOT_MODIFIED"
+    )
+
+    await f.run()
+
+    assert f.answer == topic_saved_text(saved())
+    f.fill_topic.assert_awaited_once_with(CHAT, 45)
+
+
+async def test_a_rename_telegram_refuses_for_another_reason_is_reported() -> None:
+    f = Fixture("editar 45 70-79 Tecno")
+    f.bot.edit_forum_topic.side_effect = TelegramBadRequest(
+        method=MagicMock(), message="not enough rights to manage topics"
+    )
+
+    await f.run()
+
+    assert f.answer == topic_failed_text("not enough rights to manage topics")
+    f.fill_topic.assert_not_called()
+
+
+async def test_when_telegram_cannot_tell_if_the_user_is_an_admin_the_user_hears_it() -> None:
+    f = Fixture("crear 80-99 Tecno")
+    f.bot.get_chat_member.side_effect = TelegramBadRequest(
+        method=MagicMock(), message="chat not found"
+    )
+
+    await f.run()
+
+    f.nothing_was_changed()
+    assert f.answer == topic_failed_text("chat not found")
+
+
 async def test_editing_an_unknown_topic_does_not_touch_telegram() -> None:
     f = Fixture("editar 404 70-79 Tecno")
     f.update_topic.return_value = None

@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 
 from aiogram import Bot, Router
 from aiogram.enums import ChatMemberStatus
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command, CommandObject
 from aiogram.types import Message
 
@@ -52,11 +52,11 @@ async def topic(
     if not message.chat.is_forum:
         await message.answer(not_a_forum_text())
         return
-    if not await is_admin(message, bot):
-        await message.answer(admins_only_text())
-        return
     action, _, text = (command.args or "").strip().partition(" ")
     try:
+        if not await is_admin(message, bot):
+            await message.answer(admins_only_text())
+            return
         match action.lower():
             case "crear":
                 await create(message, bot, text, create_topic, fill_topic)
@@ -133,7 +133,14 @@ async def edit(
     if updated is None:
         await message.answer(topic_not_found_text())
         return
-    await bot.edit_forum_topic(chat_id=message.chat.id, message_thread_id=int(thread), name=title)
+    try:
+        await bot.edit_forum_topic(
+            chat_id=message.chat.id, message_thread_id=int(thread), name=title
+        )
+    except TelegramBadRequest as error:
+        # Only the words changed, so the title is the same one and Telegram refuses the rename.
+        if "TOPIC_NOT_MODIFIED" not in error.message:
+            raise
     await message.answer(topic_saved_text(updated))
     await fill_topic(message.chat.id, updated.thread_id)
 
