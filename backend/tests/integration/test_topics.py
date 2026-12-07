@@ -18,11 +18,13 @@ from src.use_cases.topics.dependencies import (
     create_topic_handler,
     delete_topic_handler,
     list_topics_handler,
+    mark_offers_published_handler,
     select_topic_offers_handler,
     update_topic_handler,
 )
 from src.use_cases.topics.list_topics import ListTopicsQuery
-from src.use_cases.topics.select_topic_offers import SelectTopicOffersCommand
+from src.use_cases.topics.mark_offers_published import MarkOffersPublishedCommand
+from src.use_cases.topics.select_topic_offers import SelectTopicOffersCommand, TopicOffers
 from src.use_cases.topics.update_topic import UpdateTopicCommand
 
 CHAT = -1001234567890
@@ -69,11 +71,23 @@ async def create(
     return await create_topic_handler(session).handle(command)
 
 
-async def select(session: AsyncSession, *products: ScrapedProduct) -> dict[int, list[str]]:
-    """The names each topic (by thread) gets, in the order they are sent."""
-    batches = await select_topic_offers_handler(session).handle(
+async def select_batches(session: AsyncSession, *products: ScrapedProduct) -> list[TopicOffers]:
+    return await select_topic_offers_handler(session).handle(
         SelectTopicOffersCommand(products=products)
     )
+
+
+async def mark(session: AsyncSession, batches: list[TopicOffers]) -> None:
+    for b in batches:
+        await mark_offers_published_handler(session).handle(
+            MarkOffersPublishedCommand(topic_id=b.topic_id, prices=b.prices)
+        )
+
+
+async def select(session: AsyncSession, *products: ScrapedProduct) -> dict[int, list[str]]:
+    """The names each topic (by thread) gets, in the order they are sent: delivered, so recorded."""
+    batches = await select_batches(session, *products)
+    await mark(session, batches)
     return {b.thread_id: [p.name for p in b.products] for b in batches}
 
 
@@ -197,3 +211,31 @@ async def test_a_deleted_topic_forgets_what_it_published(session: AsyncSession) 
     await create(session, 11)
 
     assert await select(session, product("a", "10")) == {11: ["Producto a"]}
+
+
+async def test_selecting_alone_records_nothing(session: AsyncSession) -> None:
+    await create(session, 11)
+
+    # The send was refused, so nothing was marked: the next round selects the same offer.
+    first = await select_batches(session, product("a", "10"))
+    second = await select_batches(session, product("a", "10"))
+
+    assert [b.thread_id for b in first] == [b.thread_id for b in second] == [11]
+
+
+async def test_a_marked_offer_is_not_selected_at_the_same_price(session: AsyncSession) -> None:
+    await create(session, 11)
+
+    await mark(session, await select_batches(session, product("a", "10")))
+
+    assert await select_batches(session, product("a", "10")) == []
+
+
+async def test_marking_a_topic_deleted_meanwhile_does_nothing(session: AsyncSession) -> None:
+    await create(session, 11)
+    batches = await select_batches(session, product("a", "10"))
+    await delete_topic_handler(session).handle(DeleteTopicCommand(chat_id=CHAT, thread_id=11))
+
+    await mark(session, batches)
+
+    assert await select_batches(session, product("a", "10")) == []

@@ -49,10 +49,12 @@ from src.use_cases.topics.dependencies import (
     create_topic_handler,
     delete_topic_handler,
     list_topics_handler,
+    mark_offers_published_handler,
     select_topic_offers_handler,
     update_topic_handler,
 )
 from src.use_cases.topics.list_topics import ListTopicsQuery
+from src.use_cases.topics.mark_offers_published import MarkOffersPublishedCommand
 from src.use_cases.topics.select_topic_offers import SelectTopicOffersCommand, TopicOffers
 from src.use_cases.topics.update_topic import UpdateTopicCommand
 
@@ -77,6 +79,23 @@ async def heartbeat() -> None:
         await asyncio.sleep(30)
 
 
+async def publish_topic_offers(
+    notifier: Notifier, allowed: Sequence[int], offers: TopicOffers
+) -> None:
+    """Sends the offers to their topic and records them only if Telegram delivered them: a
+    refused send leaves them unrecorded, so the next round selects them again. A chat off the
+    allowed list gets nothing and nothing is recorded."""
+    if allowed and offers.chat_id not in allowed:
+        return
+    text = offers_text(offers.products)
+    if not await notifier.notify_topic(offers.chat_id, offers.thread_id, text):
+        return
+    async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+        await mark_offers_published_handler(session).handle(
+            MarkOffersPublishedCommand(topic_id=offers.topic_id, prices=offers.prices)
+        )
+
+
 async def scrape_round(notifier: Notifier, allowed: Sequence[int]) -> None:
     async with new_http_client() as http:
         # Each batch is saved as it comes: the bot sees a department as soon as it is read.
@@ -91,11 +110,9 @@ async def scrape_round(notifier: Notifier, allowed: Sequence[int]) -> None:
                 topic_offers = await select_topic_offers_handler(session).handle(
                     SelectTopicOffersCommand(products)
                 )
-            # One message per topic and batch too; a chat off the allowed list gets nothing.
+            # One message per topic and batch too.
             for batch in topic_offers:
-                if not allowed or batch.chat_id in allowed:
-                    text = offers_text(batch.products)
-                    await notifier.notify_topic(batch.chat_id, batch.thread_id, text)
+                await publish_topic_offers(notifier, allowed, batch)
 
 
 async def scrape_forever(notifier: Notifier, interval_minutes: int, allowed: Sequence[int]) -> None:
@@ -158,6 +175,15 @@ async def backfill_topic(command: BackfillTopicCommand) -> TopicOffers | None:
         return await backfill_topic_handler(session).handle(command)
 
 
+async def fill_topic(
+    notifier: Notifier, allowed: Sequence[int], chat_id: int, thread_id: int
+) -> None:
+    # A topic just made or changed gets the offers the database holds, not an empty page.
+    offers = await backfill_topic(BackfillTopicCommand(chat_id=chat_id, thread_id=thread_id))
+    if offers is not None:
+        await publish_topic_offers(notifier, allowed, offers)
+
+
 async def forget_chat(chat_id: int) -> None:
     await unsubscribe_chat(UnsubscribeChatCommand(chat_id=chat_id))
 
@@ -209,16 +235,11 @@ async def main() -> None:
         logger.exception("could not register the bot commands, going on without the menu")
     notifier = TelegramNotifierAdapter(bot, subscribed_chats, forget_chat)
 
-    async def fill_topic(chat_id: int, thread_id: int) -> None:
-        # A topic just made or changed gets the offers the database holds, not an empty page.
-        offers = await backfill_topic(BackfillTopicCommand(chat_id=chat_id, thread_id=thread_id))
-        if offers is not None:
-            await notifier.notify_topic(
-                offers.chat_id, offers.thread_id, offers_text(offers.products)
-            )
+    async def fill_topic_of(chat_id: int, thread_id: int) -> None:
+        await fill_topic(notifier, allowed, chat_id, thread_id)
 
     dispatcher = Dispatcher()
-    dispatcher.workflow_data.update(dispatcher_data(allowed, fill_topic))
+    dispatcher.workflow_data.update(dispatcher_data(allowed, fill_topic_of))
     dispatcher.include_router(router)
     dispatcher.include_router(topic_router)
     await asyncio.gather(

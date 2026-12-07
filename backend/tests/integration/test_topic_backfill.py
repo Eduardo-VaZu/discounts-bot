@@ -19,9 +19,11 @@ from src.use_cases.topics.create_topic import CreateTopicCommand
 from src.use_cases.topics.dependencies import (
     backfill_topic_handler,
     create_topic_handler,
+    mark_offers_published_handler,
     select_topic_offers_handler,
     update_topic_handler,
 )
+from src.use_cases.topics.mark_offers_published import MarkOffersPublishedCommand
 from src.use_cases.topics.select_topic_offers import SelectTopicOffersCommand
 from src.use_cases.topics.update_topic import UpdateTopicCommand
 
@@ -74,12 +76,19 @@ async def create_topic(
     await create_topic_handler(session).handle(command)
 
 
-async def backfill(session: AsyncSession) -> list[str] | None:
-    """The names the topic gets now, or None when there is nothing to publish."""
+async def backfill(session: AsyncSession, delivered: bool = True) -> list[str] | None:
+    """The names the topic gets now, or None when there is nothing to publish. Delivered offers
+    are recorded, as the worker does."""
     offers = await backfill_topic_handler(session).handle(
         BackfillTopicCommand(chat_id=CHAT, thread_id=THREAD)
     )
-    return None if offers is None else [p.name for p in offers.products]
+    if offers is None:
+        return None
+    if delivered:
+        await mark_offers_published_handler(session).handle(
+            MarkOffersPublishedCommand(topic_id=offers.topic_id, prices=offers.prices)
+        )
+    return [p.name for p in offers.products]
 
 
 async def test_a_new_topic_gets_the_best_offers_already_saved(session: AsyncSession) -> None:
@@ -99,6 +108,14 @@ async def test_the_offers_are_not_sent_a_second_time(session: AsyncSession) -> N
 
     assert await backfill(session) == ["Producto a"]
     assert await backfill(session) is None
+
+
+async def test_a_refused_backfill_is_retried(session: AsyncSession) -> None:
+    await save_product(session, "a", "10")
+    await create_topic(session)
+
+    assert await backfill(session, delivered=False) == ["Producto a"]
+    assert await backfill(session) == ["Producto a"]
 
 
 async def test_a_topic_gets_a_few_offers_at_a_time(session: AsyncSession) -> None:
@@ -122,7 +139,13 @@ async def test_what_a_scraping_round_published_is_not_repeated(session: AsyncSes
         price=Decimal("10"),
         list_price=Decimal("100"),
     )
-    await select_topic_offers_handler(session).handle(SelectTopicOffersCommand(products=[scraped]))
+    batches = await select_topic_offers_handler(session).handle(
+        SelectTopicOffersCommand(products=[scraped])
+    )
+    for b in batches:
+        await mark_offers_published_handler(session).handle(
+            MarkOffersPublishedCommand(topic_id=b.topic_id, prices=b.prices)
+        )
 
     assert await backfill(session) is None
 

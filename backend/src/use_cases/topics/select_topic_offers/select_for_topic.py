@@ -5,7 +5,10 @@ from src.persistency.models import Topic
 from src.persistency.transactions import Repositories
 from src.use_cases.products import ProductContract, percent_off
 from src.use_cases.products.sync_products import ScrapedProduct
-from src.use_cases.topics.select_topic_offers.select_topic_offers_contract import TopicOffers
+from src.use_cases.topics.select_topic_offers.select_topic_offers_contract import (
+    OfferPrice,
+    TopicOffers,
+)
 from src.use_cases.topics.select_topic_offers.topic_matcher import topic_takes
 
 # One Telegram message holds this many offer blocks (see bot/messages.py). The offers a topic
@@ -16,9 +19,9 @@ TOPIC_OFFERS_PER_BATCH = 8
 async def select_for_topic(
     repositories: Repositories, topic: Topic, products: Sequence[ScrapedProduct]
 ) -> TopicOffers | None:
-    """What the topic should publish now out of these products, remembered as published; None
-    when nothing is new. A product comes back only when its price falls below the one the
-    topic last showed. Inside a unit of work: it writes."""
+    """What the topic should publish now out of these products; None when nothing is new. A
+    product comes back only when its price falls below the one the topic last showed. It only
+    reads: the offers are recorded once they are delivered (see MarkOffersPublishedHandler)."""
     matching = [p for p in products if topic_takes(topic, p)]
     published = await published_prices(repositories, topic, matching)
     fresh = [
@@ -28,13 +31,12 @@ async def select_for_topic(
     shown = fresh[:TOPIC_OFFERS_PER_BATCH]
     if not shown:
         return None
-    await repositories.sent_offers.upsert_prices(
-        topic.id, {(p.store, p.sku): p.price for p in shown}
-    )
     return TopicOffers(
+        topic_id=topic.id,
         chat_id=topic.chat_id,
         thread_id=topic.thread_id,
         products=[ProductContract(**p.model_dump()) for p in shown],
+        prices=[OfferPrice(store=p.store, sku=p.sku, price=p.price) for p in shown],
     )
 
 

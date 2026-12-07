@@ -34,12 +34,15 @@ class TelegramNotifierAdapter(Notifier):
             except TelegramAPIError:
                 logger.exception("could not notify chat %s", chat_id)
 
-    async def notify_topic(self, chat_id: int, thread_id: int, text: str) -> None:
-        # A topic deleted by hand or a bot with no right to write there must not stop the round.
+    async def notify_topic(self, chat_id: int, thread_id: int, text: str) -> bool:
+        # A topic deleted by hand or a bot with no right to write there must not stop the round;
+        # the caller learns it from the False and keeps the offers for the next round.
         try:
             await self._send(chat_id, text, thread_id)
         except TelegramAPIError:
             logger.exception("could not publish in topic %s of chat %s", thread_id, chat_id)
+            return False
+        return True
 
     async def _send(self, chat_id: int, text: str, thread_id: int | None = None) -> None:
         await self._bot.send_message(

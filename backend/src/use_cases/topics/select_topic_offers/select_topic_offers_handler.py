@@ -8,8 +8,8 @@ from src.use_cases.topics.select_topic_offers.select_topic_offers_contract impor
 
 
 class SelectTopicOffersHandler(Handler[SelectTopicOffersCommand, list[TopicOffers]]):
-    """Picks, for each active topic, the offers of a batch it has not published yet, and
-    remembers them as published."""
+    """Picks, for each active topic, the offers of a batch it has not published yet. It does not
+    remember them: the worker does once they are delivered."""
 
     def __init__(self, unit_of_work: UnitOfWork) -> None:
         self._unit_of_work = unit_of_work

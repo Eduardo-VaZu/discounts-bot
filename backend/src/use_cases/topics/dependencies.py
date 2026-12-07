@@ -7,6 +7,7 @@ from src.use_cases.topics.backfill_topic import BackfillTopicHandler
 from src.use_cases.topics.create_topic import CreateTopicHandler
 from src.use_cases.topics.delete_topic import DeleteTopicHandler
 from src.use_cases.topics.list_topics import ListTopicsHandler
+from src.use_cases.topics.mark_offers_published import MarkOffersPublishedHandler
 from src.use_cases.topics.select_topic_offers import SelectTopicOffersHandler
 from src.use_cases.topics.update_topic import UpdateTopicHandler
 
@@ -33,3 +34,7 @@ def backfill_topic_handler(session: AsyncSession) -> BackfillTopicHandler:
 
 def select_topic_offers_handler(session: AsyncSession) -> SelectTopicOffersHandler:
     return SelectTopicOffersHandler(unit_of_work(session))
+
+
+def mark_offers_published_handler(session: AsyncSession) -> MarkOffersPublishedHandler:
+    return MarkOffersPublishedHandler(unit_of_work(session))
