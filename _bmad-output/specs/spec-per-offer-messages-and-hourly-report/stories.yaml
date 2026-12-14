@@ -1,0 +1,35 @@
+- id: "1"
+  title: Pace Telegram sends per chat
+  description: >-
+    Spread the notifier's sends at no more than 20 per minute per chat and retry
+    on retry_after, as CAP-2 says. An offer whose send finally fails stays
+    unrecorded.
+  invoke_dev_with: >-
+    Pace in TelegramNotifierAdapter with one clock per chat; the Notifier port
+    keeps its signatures.
+- id: "2"
+  title: One message per offer, with its photo
+  description: >-
+    Publish each offer of a topic as its own message, a photo with caption and
+    buttons or a text fallback, as CAP-1 says. Adds SentOffer.sent_at.
+  spec_checkpoint: true
+  done_checkpoint: true
+  invoke_dev_with: >-
+    sent_at is nullable. Delete PHOTO_MIN_PERCENT and PHOTOS_PER_BATCH. A photo
+    Telegram refuses to fetch falls back to a text message with the same block.
+- id: "3"
+  title: Hourly cap per topic
+  description: >-
+    Limit each topic to max_per_hour offers in a rolling hour, in arrival order,
+    as CAP-3 says. Adds Topic.max_per_hour.
+  spec_checkpoint: true
+  invoke_dev_with: >-
+    max_per_hour defaults to 20. Do not edit it from /tema editar in this story.
+- id: "4"
+  title: Hourly report in each topic
+  description: >-
+    Once an hour post, inside each active topic, a report of what it published in
+    the last hour, as CAP-4 says.
+  invoke_dev_with: >-
+    The report goes inside each topic and is not sent when the topic published
+    nothing that hour.
