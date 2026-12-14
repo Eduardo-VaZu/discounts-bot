@@ -1,9 +1,10 @@
 from collections.abc import Mapping, Sequence
+from datetime import timedelta
 from decimal import Decimal
 from itertools import batched
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, update
+from sqlalchemy import DateTime, func, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -109,3 +110,13 @@ class SentOfferRepositoryAdapter(BaseRepositoryAdapter[SentOffer], SentOfferRepo
             .execution_options(populate_existing=True)
         )
         return list((await self._session.exec(statement)).all())
+
+    async def count_since(self, topic_id: UUID, window: timedelta) -> int:
+        # The same clock that stamped sent_at, so no clock of this process is involved.
+        since = func.clock_timestamp(type_=DateTime(timezone=True)) - window
+        statement = (
+            select(func.count())
+            .select_from(SentOffer)
+            .where(SentOffer.topic_id == topic_id, col(SentOffer.sent_at) >= since)
+        )
+        return (await self._session.exec(statement)).one()

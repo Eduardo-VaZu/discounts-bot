@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 import pytest
-from sqlmodel import delete
+from sqlmodel import delete, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.config import get_engine
@@ -118,13 +118,15 @@ async def test_a_refused_backfill_is_retried(session: AsyncSession) -> None:
     assert await backfill(session) == ["Producto a"]
 
 
-async def test_a_topic_gets_a_few_offers_at_a_time(session: AsyncSession) -> None:
+async def test_a_topic_gets_at_most_its_cap_of_offers_in_an_hour(session: AsyncSession) -> None:
     for n in range(12):  # 99% down to 88% off
         await save_product(session, f"p{n:02d}", str(n + 1))
     await create_topic(session)
+    await session.exec(update(Topic).values(max_per_hour=8))
+    await session.commit()
 
     assert await backfill(session) == [f"Producto p{n:02d}" for n in range(8)]
-    assert await backfill(session) == [f"Producto p{n:02d}" for n in range(8, 12)]
+    assert await backfill(session) is None  # the cap is full until the hour passes
 
 
 async def test_what_a_scraping_round_published_is_not_repeated(session: AsyncSession) -> None:

@@ -2,14 +2,17 @@
 offers of a batch each topic gets, once."""
 
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
-from sqlmodel import delete
+from sqlalchemy.exc import IntegrityError
+from sqlmodel import col, delete, update
+from sqlmodel import select as sql_select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.config import get_engine
-from src.persistency.models import Topic
+from src.persistency.models import SentOffer, Topic
 from src.use_cases.products.sync_products import ScrapedProduct
 from src.use_cases.topics import TopicContract
 from src.use_cases.topics.create_topic import CreateTopicCommand
@@ -69,6 +72,21 @@ async def create(
         categories=categories,
     )
     return await create_topic_handler(session).handle(command)
+
+
+async def set_cap(session: AsyncSession, thread_id: int, cap: int) -> None:
+    await session.exec(
+        update(Topic).where(col(Topic.thread_id) == thread_id).values(max_per_hour=cap)
+    )
+    await session.commit()
+
+
+async def age_published_offers(session: AsyncSession, hours: int) -> None:
+    """Moves the time every offer was published back, as if that long had passed."""
+    await session.exec(
+        update(SentOffer).values(sent_at=col(SentOffer.sent_at) - timedelta(hours=hours))
+    )
+    await session.commit()
 
 
 async def select_batches(session: AsyncSession, *products: ScrapedProduct) -> list[TopicOffers]:
@@ -191,17 +209,87 @@ async def test_a_cheaper_price_is_published_again_but_a_dearer_one_is_not(
     assert await select(session, product("a", "10")) == {}
 
 
-async def test_a_topic_gets_a_few_offers_at_a_time_the_biggest_first(
+async def test_a_created_topic_has_a_cap_of_20_offers_an_hour(session: AsyncSession) -> None:
+    await create(session, 11)
+
+    topic = (await session.exec(sql_select(Topic))).one()
+
+    assert topic.max_per_hour == 20
+
+
+async def test_a_topic_gets_at_most_its_cap_in_an_hour_the_biggest_first(
     session: AsyncSession,
 ) -> None:
     await create(session, 11)
-    batch = [product(f"p{n:02d}", str(n + 1)) for n in range(12)]  # 99% down to 88% off
+    await set_cap(session, 11, 3)
+    batch = [product(f"p{n:02d}", str(n + 1)) for n in range(5)]  # 99% down to 95% off
 
     first = await select(session, *batch)
     second = await select(session, *batch)
+    later_batch = await select(session, product("late", "1"))
 
-    assert first[11] == [f"Producto p{n:02d}" for n in range(8)]
-    assert second[11] == [f"Producto p{n:02d}" for n in range(8, 12)]
+    assert first[11] == ["Producto p00", "Producto p01", "Producto p02"]
+    assert second == {}
+    assert later_batch == {}  # the cap is for the hour, not for the batch
+
+
+async def test_the_cap_is_free_again_an_hour_later(session: AsyncSession) -> None:
+    await create(session, 11)
+    await set_cap(session, 11, 3)
+    batch = [product(f"p{n:02d}", str(n + 1)) for n in range(5)]
+    await select(session, *batch)
+
+    await age_published_offers(session, hours=2)
+
+    # The two the cap held back go out now; the three already published are not repeated.
+    assert (await select(session, *batch))[11] == ["Producto p03", "Producto p04"]
+
+
+async def test_only_what_is_left_of_the_cap_goes_out(session: AsyncSession) -> None:
+    await create(session, 11)
+    await set_cap(session, 11, 3)
+    await select(session, product("a", "10"), product("b", "20"))
+
+    got = await select(session, product("c", "1"), product("d", "2"), product("e", "3"))
+
+    assert got[11] == ["Producto c"]
+
+
+async def test_an_offer_with_no_time_does_not_count_against_the_cap(
+    session: AsyncSession,
+) -> None:
+    await create(session, 11)
+    await set_cap(session, 11, 3)
+    await select(session, product("a", "10"), product("b", "11"), product("c", "12"))
+    await session.exec(update(SentOffer).values(sent_at=None))  # as saved before the column
+    await session.commit()
+
+    got = await select(session, product("d", "1"), product("e", "2"), product("f", "3"))
+
+    assert got[11] == ["Producto d", "Producto e", "Producto f"]
+
+
+async def test_each_topic_has_its_own_cap(session: AsyncSession) -> None:
+    await create(session, 11)
+    await create(session, 12)
+    await set_cap(session, 11, 2)
+    await set_cap(session, 12, 3)
+
+    got = await select(session, product("a", "1"), product("b", "2"), product("c", "3"))
+
+    assert got == {
+        11: ["Producto a", "Producto b"],
+        12: ["Producto a", "Producto b", "Producto c"],
+    }
+
+
+async def test_a_cap_below_one_is_refused_by_the_database(session: AsyncSession) -> None:
+    session.add(
+        Topic(chat_id=CHAT, thread_id=99, name="t", min_percent=1, max_percent=99, max_per_hour=0)
+    )
+
+    with pytest.raises(IntegrityError):
+        await session.commit()
 
 
 async def test_a_deleted_topic_forgets_what_it_published(session: AsyncSession) -> None:

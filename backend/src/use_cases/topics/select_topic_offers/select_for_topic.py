@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from datetime import timedelta
 from decimal import Decimal
 
 from src.persistency.models import Topic
@@ -11,10 +12,8 @@ from src.use_cases.topics.select_topic_offers.select_topic_offers_contract impor
 )
 from src.use_cases.topics.select_topic_offers.topic_matcher import topic_takes
 
-# Each offer is its own message, paced by the notifier, so a batch is capped to keep a topic from
-# flooding the group and holding up the scraping. The offers a topic does not get now stay
-# unpublished, so the next round sends them. The hourly cap of a topic replaces this one.
-TOPIC_OFFERS_PER_BATCH = 8
+# What counts against a topic's max_per_hour.
+CAP_WINDOW = timedelta(hours=1)
 
 
 async def select_for_topic(
@@ -31,8 +30,13 @@ async def select_for_topic(
     fresh = [
         p for p in matching if (last := published.get((p.store, p.sku))) is None or p.price < last
     ]
+    if not fresh:
+        return None
+    # The cap is for the hour, so a later batch gets only what an earlier one left. What it holds
+    # back stays unpublished and is selected again once the hour has passed.
+    left = topic.max_per_hour - await repositories.sent_offers.count_since(topic.id, CAP_WINDOW)
     fresh.sort(key=lambda p: percent_off(p.list_price, p.price), reverse=True)
-    shown = fresh[:TOPIC_OFFERS_PER_BATCH]
+    shown = fresh[: max(left, 0)]
     if not shown:
         return None
     return TopicOffers(

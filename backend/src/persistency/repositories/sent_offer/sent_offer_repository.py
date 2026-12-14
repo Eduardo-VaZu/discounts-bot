@@ -1,6 +1,7 @@
 from abc import abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 from decimal import Decimal
 from uuid import UUID
 
@@ -45,3 +46,8 @@ class SentOfferRepository(BaseRepository[SentOffer]):
     @abstractmethod
     async def find_message(self, topic_id: UUID, message_id: int) -> list[SentOffer]:
         """The offers a topic published in one message, in their order."""
+
+    @abstractmethod
+    async def count_since(self, topic_id: UUID, window: timedelta) -> int:
+        """How many offers the topic published in the last `window`, by the database clock. A
+        row with no time (saved before it was kept) is not counted."""
