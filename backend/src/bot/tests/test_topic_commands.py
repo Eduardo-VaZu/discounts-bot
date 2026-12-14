@@ -1,5 +1,6 @@
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from aiogram.exceptions import TelegramBadRequest
 
 from src.bot.messages import (
@@ -145,6 +146,18 @@ async def test_when_telegram_refuses_the_topic_nothing_is_saved() -> None:
 
     f.create_topic.assert_not_called()
     assert f.answer == topic_failed_text("not enough rights to create a topic")
+
+
+async def test_when_the_rules_cannot_be_saved_the_telegram_topic_is_removed() -> None:
+    f = Fixture("crear 80-99 Tecno")
+    f.create_topic.side_effect = RuntimeError("database down")
+
+    with pytest.raises(RuntimeError, match="database down"):
+        await f.run()
+
+    # No empty topic stays in the group without rules behind it.
+    f.bot.delete_forum_topic.assert_awaited_once_with(chat_id=CHAT, message_thread_id=45)
+    f.fill_topic.assert_not_called()
 
 
 async def test_edit_changes_the_rules_and_renames_the_telegram_topic() -> None:

@@ -97,16 +97,23 @@ async def create(
     title = topic_title(spec)
     # The topic first: its thread id is what the rules are saved under.
     forum_topic = await bot.create_forum_topic(chat_id=message.chat.id, name=title)
-    saved = await create_topic(
-        CreateTopicCommand(
-            chat_id=message.chat.id,
-            thread_id=forum_topic.message_thread_id,
-            name=title,
-            min_percent=spec.min_percent,
-            max_percent=spec.max_percent,
-            categories=spec.categories,
+    try:
+        saved = await create_topic(
+            CreateTopicCommand(
+                chat_id=message.chat.id,
+                thread_id=forum_topic.message_thread_id,
+                name=title,
+                min_percent=spec.min_percent,
+                max_percent=spec.max_percent,
+                categories=spec.categories,
+            )
         )
-    )
+    except Exception:
+        # Without its rules the topic is an empty page nobody lists: take it back out.
+        await bot.delete_forum_topic(
+            chat_id=message.chat.id, message_thread_id=forum_topic.message_thread_id
+        )
+        raise
     await message.answer(topic_saved_text(saved))
     await fill_topic(message.chat.id, saved.thread_id)
 
