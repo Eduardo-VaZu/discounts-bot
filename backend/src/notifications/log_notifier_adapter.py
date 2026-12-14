@@ -1,4 +1,5 @@
 import logging
+from collections.abc import Sequence
 
 from src.notifications.notifier import Notifier
 
@@ -11,6 +12,23 @@ class LogNotifierAdapter(Notifier):
     async def notify(self, text: str) -> None:
         logger.info("%s", text)
 
-    async def notify_topic(self, chat_id: int, thread_id: int, text: str) -> bool:
+    async def notify_topic(self, chat_id: int, thread_id: int, text: str) -> int | None:
         logger.info("topic %s of chat %s: %s", thread_id, chat_id, text)
+        return 0  # nothing was sent, so there is no real message id
+
+    async def notify_topic_photo(
+        self,
+        chat_id: int,
+        thread_id: int,
+        photo_url: str,
+        caption: str,
+        buttons: Sequence[tuple[str, str]],
+    ) -> int | None:
+        logger.info(
+            "topic %s of chat %s: %s (%s) %s", thread_id, chat_id, caption, photo_url, buttons
+        )
+        return 0
+
+    async def edit_topic_message(self, chat_id: int, message_id: int, text: str) -> bool:
+        logger.info("edit message %s of chat %s: %s", message_id, chat_id, text)
         return True

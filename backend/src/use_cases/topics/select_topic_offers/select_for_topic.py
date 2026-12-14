@@ -17,7 +17,10 @@ TOPIC_OFFERS_PER_BATCH = 8
 
 
 async def select_for_topic(
-    repositories: Repositories, topic: Topic, products: Sequence[ScrapedProduct]
+    repositories: Repositories,
+    topic: Topic,
+    products: Sequence[ScrapedProduct],
+    record_lows: frozenset[tuple[str, str]] = frozenset(),
 ) -> TopicOffers | None:
     """What the topic should publish now out of these products; None when nothing is new. A
     product comes back only when its price falls below the one the topic last showed. It only
@@ -35,7 +38,10 @@ async def select_for_topic(
         topic_id=topic.id,
         chat_id=topic.chat_id,
         thread_id=topic.thread_id,
-        products=[ProductContract(**p.model_dump()) for p in shown],
+        products=[
+            ProductContract(**p.model_dump(), record_low=(p.store, p.sku) in record_lows)
+            for p in shown
+        ],
         prices=[OfferPrice(store=p.store, sku=p.sku, price=p.price) for p in shown],
     )
 

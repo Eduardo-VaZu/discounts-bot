@@ -11,6 +11,7 @@ from src.use_cases.topics import TopicContract
 # A message holds 4096 characters: 8 blocks with a name cut at 90 stay far under it.
 DROPS_SHOWN = 8
 NAME_MAX = 90
+RECORD_LOW = " · 🔥 mínimo histórico"
 
 
 def start_text() -> str:
@@ -122,6 +123,24 @@ def offer_block(product: ProductContract) -> str:
     return block(product, f"<b>-{percent}%</b> ", product.list_price)
 
 
+def photo_caption(product: ProductContract) -> str:
+    """The offer under its photo: no links, the buttons carry them."""
+    percent = percent_off(product.list_price, product.price)
+    return (
+        f"<b>-{percent}%</b> {escape(short_name(product.name))}\n"
+        f"S/ {product.price} <s>S/ {product.list_price}</s> · {escape(product.store)}"
+        f"{RECORD_LOW if product.record_low else ''}"
+    )
+
+
+def photo_buttons(product: ProductContract) -> list[tuple[str, str]]:
+    """(label, url) of the buttons under a photo."""
+    buttons = [("Ver producto", product.url)]
+    if product.cart_url:
+        buttons.append(("🛒 Agregar", product.cart_url))
+    return buttons
+
+
 def plain_block(product: ProductContract) -> str:
     return block(product, "", None)
 
@@ -129,12 +148,19 @@ def plain_block(product: ProductContract) -> str:
 def block(product: ProductContract, lead: str, before: Decimal | None) -> str:
     link = f'<a href="{escape(product.url)}">{escape(product.store)}</a>'
     prices = f"S/ {product.price}" + (f" <s>S/ {before}</s>" if before else "")
+    if product.record_low:
+        prices += RECORD_LOW
     cart = f' · <a href="{escape(product.cart_url)}">🛒 Agregar</a>' if product.cart_url else ""
     return f"{lead}{escape(short_name(product.name))}\n{prices} · {link}{cart}"
 
 
 def short_name(name: str) -> str:
     return name if len(name) <= NAME_MAX else name[: NAME_MAX - 1].rstrip() + "…"
+
+
+def ended_text(blocks: Sequence[tuple[str, bool]]) -> str:
+    """A published message with the ended offers marked: (block, ended) in their order."""
+    return "\n\n".join(f"❌ <b>Oferta terminada</b>\n{b}" if ended else b for b, ended in blocks)
 
 
 def price_drops_text(changes: Sequence[PriceChange]) -> str | None:

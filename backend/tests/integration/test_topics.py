@@ -239,3 +239,17 @@ async def test_marking_a_topic_deleted_meanwhile_does_nothing(session: AsyncSess
     await mark(session, batches)
 
     assert await select_batches(session, product("a", "10")) == []
+
+
+async def test_the_offers_of_a_record_low_are_marked(session: AsyncSession) -> None:
+    await create(session, 11)
+    low, other = product("1", "10"), product("2", "10")
+
+    [batch] = await select_topic_offers_handler(session).handle(
+        SelectTopicOffersCommand(products=[low, other], record_lows=frozenset({("plazavea", "1")}))
+    )
+
+    assert {p.name: p.record_low for p in batch.products} == {
+        "Producto 1": True,
+        "Producto 2": False,
+    }

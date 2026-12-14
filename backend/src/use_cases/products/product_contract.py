@@ -14,3 +14,5 @@ class ProductContract(BaseModel):
     list_price: Decimal
     image_url: str | None = None
     cart_url: str | None = None
+    # The price is the lowest the bot has ever seen for this product.
+    record_low: bool = False

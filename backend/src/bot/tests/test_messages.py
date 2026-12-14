@@ -1,9 +1,12 @@
 from decimal import Decimal
 
 from src.bot.messages import (
+    ended_text,
     offer_block,
     offers_text,
     offers_usage_text,
+    photo_buttons,
+    photo_caption,
     price_drops_text,
     products_text,
 )
@@ -117,3 +120,34 @@ def test_a_search_result_under_one_percent_off_shows_no_discount() -> None:
 
 def test_a_drop_under_one_percent_is_not_told() -> None:
     assert price_drops_text([drop("TV", "2.20", "2.19")]) is None
+
+
+def test_a_photo_caption_shows_the_offer_without_links_the_buttons_already_carry() -> None:
+    assert photo_caption(TV) == "<b>-25%</b> TV 55\nS/ 90 <s>S/ 120</s> · tienda"
+
+
+def test_a_photo_caption_escapes_what_a_store_wrote() -> None:
+    assert "&lt;b&gt;" in photo_caption(TV.model_copy(update={"name": "<b>TV"}))
+
+
+def test_the_photo_buttons_open_the_product_and_add_it_to_the_cart() -> None:
+    cart = TV.model_copy(update={"cart_url": "https://example.com/cart"})
+
+    assert photo_buttons(TV) == [("Ver producto", "https://example.com/1")]
+    assert photo_buttons(cart) == [
+        ("Ver producto", "https://example.com/1"),
+        ("🛒 Agregar", "https://example.com/cart"),
+    ]
+
+
+def test_a_record_low_says_so_in_the_block_and_in_the_photo_caption() -> None:
+    low = TV.model_copy(update={"record_low": True})
+
+    assert "S/ 90 <s>S/ 120</s> · 🔥 mínimo histórico · " in offer_block(low)
+    assert photo_caption(low).endswith("· tienda · 🔥 mínimo histórico")
+    assert "mínimo histórico" not in offer_block(TV)
+    assert "mínimo histórico" not in photo_caption(TV)
+
+
+def test_an_ended_offer_is_marked_in_place_and_the_others_stay_as_they_were() -> None:
+    assert ended_text([("one", False), ("two", True)]) == "one\n\n❌ <b>Oferta terminada</b>\ntwo"

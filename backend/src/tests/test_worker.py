@@ -11,12 +11,20 @@ import pytest
 
 from src import worker
 from src.bot.allowed_chat import allowed_chat
-from src.bot.messages import offers_text, price_drops_text
+from src.bot.messages import (
+    ended_text,
+    offer_block,
+    offers_text,
+    photo_buttons,
+    photo_caption,
+    price_drops_text,
+)
 from src.bot.topic_router import router as topic_router
 from src.notifications import Notifier
 from src.use_cases.products import ProductContract
 from src.use_cases.products.sync_products import PriceChange, ScrapedProduct, SyncProductsCommand
 from src.use_cases.topics.backfill_topic import BackfillTopicCommand
+from src.use_cases.topics.end_offers import EndedBlock, EndedMessage, EndOffersCommand
 from src.use_cases.topics.mark_offers_published import MarkOffersPublishedCommand
 from src.use_cases.topics.select_topic_offers import (
     OfferPrice,
@@ -68,8 +76,11 @@ class FakeResource:
 
 
 class FakeSync:
+    def __init__(self, changes: list[PriceChange]) -> None:
+        self._changes = changes
+
     async def handle(self, _command: SyncProductsCommand) -> list[PriceChange]:
-        return [DROP]
+        return self._changes
 
 
 class FakeTopicStep:
@@ -90,18 +101,51 @@ class FakeMark:
         self._marked.append(command)
 
 
+class FakeEnd:
+    def __init__(self, ended: list[EndedMessage], asked: list[EndOffersCommand]) -> None:
+        self._ended = ended
+        self._asked = asked
+
+    async def handle(self, command: EndOffersCommand) -> list[EndedMessage]:
+        self._asked.append(command)
+        return self._ended
+
+
 class RecordingNotifier(Notifier):
-    def __init__(self, delivers: bool = True) -> None:
+    def __init__(self, delivers: bool = True, photos_delivered: bool = True) -> None:
         self._delivers = delivers
+        self._photos_delivered = photos_delivered
+        self._last_id = 700
+        self.edits: list[tuple[int, int, str]] = []
         self.texts: list[str] = []
         self.topic_texts: list[tuple[int, int, str]] = []
+        self.topic_photos: list[tuple[int, int, str, str, Sequence[tuple[str, str]]]] = []
 
     async def notify(self, text: str) -> None:
         self.texts.append(text)
 
-    async def notify_topic(self, chat_id: int, thread_id: int, text: str) -> bool:
+    async def notify_topic(self, chat_id: int, thread_id: int, text: str) -> int | None:
         self.topic_texts.append((chat_id, thread_id, text))
-        return self._delivers
+        return self._next_id() if self._delivers else None
+
+    async def notify_topic_photo(
+        self,
+        chat_id: int,
+        thread_id: int,
+        photo_url: str,
+        caption: str,
+        buttons: Sequence[tuple[str, str]],
+    ) -> int | None:
+        self.topic_photos.append((chat_id, thread_id, photo_url, caption, buttons))
+        return self._next_id() if self._photos_delivered else None
+
+    async def edit_topic_message(self, chat_id: int, message_id: int, text: str) -> bool:
+        self.edits.append((chat_id, message_id, text))
+        return True
+
+    def _next_id(self) -> int:
+        self._last_id += 1
+        return self._last_id
 
 
 async def one_batch(_stores: object, _http: object) -> AsyncIterator[list[ScrapedProduct]]:
@@ -112,6 +156,9 @@ def round_with(
     monkeypatch: pytest.MonkeyPatch,
     failure: Exception | None = None,
     marked: list[MarkOffersPublishedCommand] | None = None,
+    changes: list[PriceChange] | None = None,
+    ended: list[EndedMessage] | None = None,
+    asked: list[EndOffersCommand] | None = None,
 ) -> None:
     monkeypatch.setattr(worker, "new_http_client", FakeResource)
     monkeypatch.setattr(worker, "AsyncSession", FakeResource)
@@ -119,7 +166,12 @@ def round_with(
     monkeypatch.setattr(worker, "scrape_all", one_batch)
 
     def sync_step(_session: object) -> FakeSync:
-        return FakeSync()
+        return FakeSync([DROP] if changes is None else changes)
+
+    def end_step(_session: object) -> FakeEnd:
+        return FakeEnd(ended or [], asked if asked is not None else [])
+
+    monkeypatch.setattr(worker, "end_offers_handler", end_step)
 
     def topic_step(_session: object) -> FakeTopicStep:
         return FakeTopicStep(failure)
@@ -168,7 +220,14 @@ async def test_delivered_offers_are_recorded(monkeypatch: pytest.MonkeyPatch) ->
 
     await worker.scrape_round(RecordingNotifier(), (CHAT,))
 
-    assert marked == [MarkOffersPublishedCommand(topic_id=OFFERS.topic_id, prices=PRICES)]
+    [command] = marked
+    assert command.topic_id == OFFERS.topic_id
+    [price] = command.prices
+    assert (price.store, price.sku, price.price) == ("plazavea", "1", Decimal(10))
+    # What the topic needs to edit the message later: where it is and what it said.
+    assert price.message_id == 701
+    assert price.block == offer_block(CONTRACT)
+    assert price.position == 0
 
 
 async def test_refused_offers_are_not_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -207,6 +266,88 @@ async def test_a_backfill_is_sent_and_recorded_like_a_round(
     assert refused.topic_texts == [(CHAT, THREAD, offers_text([CONTRACT]))]
 
 
+def deal(
+    sku: str, price: int, image: str | None = "https://x/p.jpg"
+) -> tuple[ProductContract, OfferPrice]:
+    product = CONTRACT.model_copy(
+        update={"name": f"Laptop {sku}", "price": Decimal(price), "image_url": image}
+    )
+    return product, OfferPrice(store="plazavea", sku=sku, price=Decimal(price))
+
+
+def offers_of(*deals: tuple[ProductContract, OfferPrice]) -> TopicOffers:
+    return TopicOffers(
+        topic_id=uuid4(),
+        chat_id=CHAT,
+        thread_id=THREAD,
+        products=[p for p, _ in deals],
+        prices=[o for _, o in deals],
+    )
+
+
+async def test_a_big_discount_with_a_picture_goes_as_a_photo_with_buttons(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marked: list[MarkOffersPublishedCommand] = []
+    round_with(monkeypatch, marked=marked)
+    big, small = deal("1", 30), deal("2", 80)
+    notifier = RecordingNotifier()
+
+    await worker.publish_topic_offers(notifier, (CHAT,), offers_of(big, small))
+
+    assert notifier.topic_photos == [
+        (CHAT, THREAD, "https://x/p.jpg", photo_caption(big[0]), photo_buttons(big[0]))
+    ]
+    assert notifier.topic_texts == [(CHAT, THREAD, offers_text([small[0]]))]
+    assert [(p.sku, p.message_id, p.position) for p in marked[0].prices] == [
+        ("1", 701, 0),
+        ("2", 702, 0),
+    ]
+    assert marked[0].prices[0].block == photo_caption(big[0])
+
+
+async def test_a_big_discount_with_no_picture_stays_in_the_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    round_with(monkeypatch)
+    big = deal("1", 30, image=None)
+    notifier = RecordingNotifier()
+
+    await worker.publish_topic_offers(notifier, (CHAT,), offers_of(big))
+
+    assert notifier.topic_photos == []
+    assert notifier.topic_texts == [(CHAT, THREAD, offers_text([big[0]]))]
+
+
+async def test_a_photo_telegram_refuses_falls_back_to_the_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marked: list[MarkOffersPublishedCommand] = []
+    round_with(monkeypatch, marked=marked)
+    big = deal("1", 30)
+    notifier = RecordingNotifier(photos_delivered=False)
+
+    await worker.publish_topic_offers(notifier, (CHAT,), offers_of(big))
+
+    assert notifier.topic_texts == [(CHAT, THREAD, offers_text([big[0]]))]
+    assert [p.sku for p in marked[0].prices] == ["1"]
+
+
+async def test_only_the_biggest_discounts_of_a_batch_get_a_photo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    round_with(monkeypatch)
+    deals = [deal(str(n), 10 + n) for n in range(worker.PHOTOS_PER_BATCH + 2)]
+    notifier = RecordingNotifier()
+
+    await worker.publish_topic_offers(notifier, (CHAT,), offers_of(*deals))
+
+    assert len(notifier.topic_photos) == worker.PHOTOS_PER_BATCH
+    assert notifier.topic_texts == [
+        (CHAT, THREAD, offers_text([p for p, _ in deals[worker.PHOTOS_PER_BATCH :]]))
+    ]
+
+
 def backfill_returning(monkeypatch: pytest.MonkeyPatch, offers: TopicOffers | None) -> None:
     async def backfill_topic(_command: BackfillTopicCommand) -> TopicOffers | None:
         return offers
@@ -225,7 +366,9 @@ async def test_a_filled_topic_gets_its_offers_and_they_are_recorded(
     await worker.fill_topic(notifier, (CHAT,), CHAT, THREAD)
 
     assert notifier.topic_texts == [(CHAT, THREAD, offers_text([CONTRACT]))]
-    assert marked == [MarkOffersPublishedCommand(topic_id=OFFERS.topic_id, prices=PRICES)]
+    [command] = marked
+    assert command.topic_id == OFFERS.topic_id
+    assert [(p.store, p.sku, p.price) for p in command.prices] == [("plazavea", "1", Decimal(10))]
 
 
 async def test_a_refused_fill_records_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -293,3 +436,43 @@ def test_the_dispatcher_data_holds_what_the_topic_commands_ask_for() -> None:
     ]
     asked = {name for callback in callbacks for name in signature(callback).parameters}
     assert asked - {"message", "command", "bot", "event"} <= set(data)
+
+
+def rise(old: int, new: int) -> PriceChange:
+    product = CONTRACT.model_copy(update={"price": Decimal(new)})
+    return PriceChange(product=product, old_price=Decimal(old), sku="1")
+
+
+async def test_an_offer_whose_price_went_back_up_is_edited_as_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    message = EndedMessage(chat_id=CHAT, message_id=555, blocks=[EndedBlock(text="a", ended=True)])
+    asked: list[EndOffersCommand] = []
+    round_with(monkeypatch, changes=[rise(10, 40)], ended=[message], asked=asked)
+    notifier = RecordingNotifier()
+
+    await worker.scrape_round(notifier, (CHAT,))
+
+    assert asked == [EndOffersCommand(prices={("plazavea", "1"): Decimal(40)})]
+    assert notifier.edits == [(CHAT, 555, ended_text([("a", True)]))]
+
+
+async def test_a_price_drop_asks_to_end_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    asked: list[EndOffersCommand] = []
+    round_with(monkeypatch, asked=asked)
+
+    await worker.scrape_round(RecordingNotifier(), (CHAT,))
+
+    assert asked == []
+
+
+async def test_a_chat_off_the_allow_list_has_no_message_edited(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    message = EndedMessage(chat_id=CHAT, message_id=555, blocks=[EndedBlock(text="a", ended=True)])
+    round_with(monkeypatch, changes=[rise(10, 40)], ended=[message])
+    notifier = RecordingNotifier()
+
+    await worker.scrape_round(notifier, (CHAT + 1,))
+
+    assert notifier.edits == []

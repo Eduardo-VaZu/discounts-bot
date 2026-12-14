@@ -1,10 +1,21 @@
 from abc import abstractmethod
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from decimal import Decimal
 from uuid import UUID
 
 from src.persistency.models import SentOffer
 from src.persistency.repositories.base_repository import BaseRepository
+
+
+@dataclass(frozen=True)
+class SentRecord:
+    """What a topic remembers of an offer it published."""
+
+    price: Decimal
+    message_id: int | None = None
+    position: int = 0
+    block: str | None = None
 
 
 class SentOfferRepository(BaseRepository[SentOffer]):
@@ -17,6 +28,20 @@ class SentOfferRepository(BaseRepository[SentOffer]):
 
     @abstractmethod
     async def upsert_prices(
-        self, topic_id: UUID, prices: Mapping[tuple[str, str], Decimal]
+        self, topic_id: UUID, records: Mapping[tuple[str, str], SentRecord]
     ) -> None:
-        """Remembers what the topic published, by (store, sku); a saved price is replaced."""
+        """Remembers what the topic published, by (store, sku); a saved record is replaced and
+        its offer is live again."""
+
+    @abstractmethod
+    async def find_open_below(self, store: str, prices: Mapping[str, Decimal]) -> list[SentOffer]:
+        """The live offers, with a known message, of this store that were published at a price
+        under the one the sku has now."""
+
+    @abstractmethod
+    async def mark_ended(self, ids: Sequence[UUID]) -> None:
+        """Flags these offers as ended, so they are not ended twice."""
+
+    @abstractmethod
+    async def find_message(self, topic_id: UUID, message_id: int) -> list[SentOffer]:
+        """The offers a topic published in one message, in their order."""

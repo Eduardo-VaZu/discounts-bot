@@ -33,19 +33,33 @@ class SyncProductsHandler(Handler[SyncProductsCommand, list[PriceChange]]):
             for scraped in message.products:
                 product = saved.get((scraped.store, scraped.sku))
                 if product is None:
-                    created = Product(**scraped.model_dump(), updated_at=now)
+                    created = Product(
+                        **scraped.model_dump(), lowest_price=scraped.price, updated_at=now
+                    )
                     saved[(scraped.store, scraped.sku)] = created
                     to_save.append(created)
                     continue
                 old_price = product.price
+                # A row from before the column knows only its last price.
+                lowest = old_price if product.lowest_price is None else product.lowest_price
+                product.lowest_price = min(lowest, scraped.price)
                 product.name, product.url, product.price = scraped.name, scraped.url, scraped.price
                 product.category, product.list_price = scraped.category, scraped.list_price
                 product.image_url, product.cart_url = scraped.image_url, scraped.cart_url
                 product.updated_at = now
                 to_save.append(product)
                 if old_price != scraped.price:
+                    record_low = scraped.price < lowest
+                    contract = to_product_contract(product).model_copy(
+                        update={"record_low": record_low}
+                    )
                     changes.append(
-                        PriceChange(product=to_product_contract(product), old_price=old_price)
+                        PriceChange(
+                            product=contract,
+                            old_price=old_price,
+                            sku=product.sku,
+                            record_low=record_low,
+                        )
                     )
             # One flush for the whole batch, not one round trip per product.
             await repositories.products.save_all(to_save)

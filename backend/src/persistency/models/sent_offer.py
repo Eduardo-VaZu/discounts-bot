@@ -1,7 +1,7 @@
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from sqlalchemy import UniqueConstraint
+from sqlalchemy import BigInteger, Text, UniqueConstraint
 from sqlmodel import Field, SQLModel
 
 
@@ -18,3 +18,10 @@ class SentOffer(SQLModel, table=True):
     store: str = Field(max_length=50)
     sku: str = Field(max_length=100)
     price: Decimal = Field(max_digits=12, decimal_places=2)
+    # Where the offer was published and what it said, to edit the message when the offer ends.
+    # Null on a row saved before the topic kept them.
+    message_id: int | None = Field(default=None, sa_type=BigInteger)
+    # Its place among the offers of one message.
+    position: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
+    block: str | None = Field(default=None, sa_type=Text)
+    ended: bool = Field(default=False, sa_column_kwargs={"server_default": "false"})

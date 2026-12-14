@@ -7,11 +7,15 @@ from src.use_cases.products import ProductContract
 
 
 class OfferPrice(BaseModel):
-    """The price an offer has, by (store, sku): what a topic records once it published it."""
+    """The price an offer has, by (store, sku): what a topic records once it published it, with
+    where it went (the message and its place in it) and what it said, once it is known."""
 
     store: str
     sku: str
     price: Decimal
+    message_id: int | None = None
+    position: int = 0
+    block: str | None = None
 
 
 class TopicOffers(BaseModel):

@@ -18,7 +18,9 @@ class SelectTopicOffersHandler(Handler[SelectTopicOffersCommand, list[TopicOffer
         async def work(repositories: Repositories) -> list[TopicOffers]:
             selected: list[TopicOffers] = []
             for topic in await repositories.topics.find_enabled():
-                offers = await select_for_topic(repositories, topic, message.products)
+                offers = await select_for_topic(
+                    repositories, topic, message.products, message.record_lows
+                )
                 if offers is not None:
                     selected.append(offers)
             return selected

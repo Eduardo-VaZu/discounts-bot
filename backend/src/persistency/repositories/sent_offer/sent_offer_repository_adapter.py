@@ -3,13 +3,17 @@ from decimal import Decimal
 from itertools import batched
 from uuid import UUID, uuid4
 
+from sqlalchemy import update
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.persistency.models import SentOffer
 from src.persistency.repositories.base_repository_adapter import BaseRepositoryAdapter
-from src.persistency.repositories.sent_offer.sent_offer_repository import SentOfferRepository
+from src.persistency.repositories.sent_offer.sent_offer_repository import (
+    SentOfferRepository,
+    SentRecord,
+)
 
 # Skus per query: far under the driver's limit of bound parameters.
 LOOKUP_CHUNK = 1000
@@ -38,17 +42,68 @@ class SentOfferRepositoryAdapter(BaseRepositoryAdapter[SentOffer], SentOfferRepo
         return prices
 
     async def upsert_prices(
-        self, topic_id: UUID, prices: Mapping[tuple[str, str], Decimal]
+        self, topic_id: UUID, records: Mapping[tuple[str, str], SentRecord]
     ) -> None:
-        if not prices:
+        if not records:
             return
         rows = [
-            {"id": uuid4(), "topic_id": topic_id, "store": store, "sku": sku, "price": price}
-            for (store, sku), price in prices.items()
+            {
+                "id": uuid4(),
+                "topic_id": topic_id,
+                "store": store,
+                "sku": sku,
+                "price": r.price,
+                "message_id": r.message_id,
+                "position": r.position,
+                "block": r.block,
+                "ended": False,
+            }
+            for (store, sku), r in records.items()
         ]
         statement = insert(SentOffer).values(rows)
         # The unique index decides, so two rounds at once cannot save a product twice.
         statement = statement.on_conflict_do_update(
-            constraint="uq_sent_offer_topic_store_sku", set_={"price": statement.excluded.price}
+            constraint="uq_sent_offer_topic_store_sku",
+            set_={
+                "price": statement.excluded.price,
+                "message_id": statement.excluded.message_id,
+                "position": statement.excluded.position,
+                "block": statement.excluded.block,
+                "ended": False,
+            },
         )
         await self._session.exec(statement)
+
+    async def find_open_below(self, store: str, prices: Mapping[str, Decimal]) -> list[SentOffer]:
+        found: list[SentOffer] = []
+        for chunk in batched(list(prices), LOOKUP_CHUNK, strict=False):
+            statement = (
+                select(SentOffer)
+                .where(
+                    SentOffer.store == store,
+                    col(SentOffer.sku).in_(chunk),
+                    col(SentOffer.ended).is_(False),
+                    col(SentOffer.message_id).is_not(None),
+                )
+                .execution_options(populate_existing=True)
+            )
+            found += [
+                o for o in (await self._session.exec(statement)).all() if o.price < prices[o.sku]
+            ]
+        return found
+
+    async def mark_ended(self, ids: Sequence[UUID]) -> None:
+        if ids:
+            await self._session.exec(
+                update(SentOffer).where(col(SentOffer.id).in_(ids)).values(ended=True)
+            )
+
+    async def find_message(self, topic_id: UUID, message_id: int) -> list[SentOffer]:
+        statement = (
+            select(SentOffer)
+            .where(SentOffer.topic_id == topic_id, SentOffer.message_id == message_id)
+            .order_by(col(SentOffer.position))
+            # The rows were just flagged: a copy loaded before would still say they are live.
+            .execution_options(populate_existing=True)
+        )
+        return list((await self._session.exec(statement)).all())

@@ -19,7 +19,7 @@ from src.use_cases.products.dependencies import (
 from src.use_cases.products.list_categories import ListCategoriesQuery
 from src.use_cases.products.search_discounted_products import SearchDiscountedProductsQuery
 from src.use_cases.products.search_products import SearchProductsQuery
-from src.use_cases.products.sync_products import ScrapedProduct, SyncProductsCommand
+from src.use_cases.products.sync_products import PriceChange, ScrapedProduct, SyncProductsCommand
 
 
 def scraped(
@@ -248,3 +248,20 @@ async def test_an_empty_category_reads_the_offers_of_every_category(session: Asy
     )
 
     assert [p.name for p in found] == ["B", "A"]
+
+
+async def test_a_price_below_every_price_seen_is_a_record_low(session: AsyncSession) -> None:
+    async def sync(price: str) -> list[PriceChange]:
+        return await sync_products_handler(session).handle(SyncProductsCommand([scraped(price)]))
+
+    assert await sync("100") == []  # first sight: no history, so no record
+    [dropped] = await sync("80")
+    [recovered] = await sync("100")
+    [cheaper_than_now_only] = await sync("90")
+    [new_low] = await sync("70")
+
+    assert dropped.record_low
+    assert not recovered.record_low
+    assert not cheaper_than_now_only.record_low  # 80 was cheaper once
+    assert new_low.record_low
+    assert new_low.product.record_low

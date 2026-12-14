@@ -13,7 +13,14 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.bot import router
 from src.bot.commands import COMMANDS
-from src.bot.messages import offers_text, price_drops_text
+from src.bot.messages import (
+    ended_text,
+    offer_block,
+    offers_text,
+    photo_buttons,
+    photo_caption,
+    price_drops_text,
+)
 from src.bot.topic_router import router as topic_router
 from src.config import get_engine, get_settings
 from src.notifications import Notifier
@@ -21,7 +28,7 @@ from src.notifications.log_notifier_adapter import LogNotifierAdapter
 from src.notifications.telegram_notifier_adapter import TelegramNotifierAdapter
 from src.scraping import new_http_client, scrape_all
 from src.scraping.stores import STORES
-from src.use_cases.products import CategoryContract, ProductContract
+from src.use_cases.products import CategoryContract, ProductContract, percent_off
 from src.use_cases.products.dependencies import (
     list_categories_handler,
     search_discounted_products_handler,
@@ -48,18 +55,29 @@ from src.use_cases.topics.dependencies import (
     backfill_topic_handler,
     create_topic_handler,
     delete_topic_handler,
+    end_offers_handler,
     list_topics_handler,
     mark_offers_published_handler,
     select_topic_offers_handler,
     update_topic_handler,
 )
+from src.use_cases.topics.end_offers import EndOffersCommand
 from src.use_cases.topics.list_topics import ListTopicsQuery
 from src.use_cases.topics.mark_offers_published import MarkOffersPublishedCommand
-from src.use_cases.topics.select_topic_offers import SelectTopicOffersCommand, TopicOffers
+from src.use_cases.topics.select_topic_offers import (
+    OfferPrice,
+    SelectTopicOffersCommand,
+    TopicOffers,
+)
 from src.use_cases.topics.update_topic import UpdateTopicCommand
 
 logger = logging.getLogger("worker")
 HEARTBEAT = Path("/tmp/worker-heartbeat")
+
+# An offer this deep gets its own message with the product photo. Few per batch: a group takes
+# about 20 messages a minute, and the rest of the batch still goes as one text.
+PHOTO_MIN_PERCENT = 60
+PHOTOS_PER_BATCH = 3
 
 
 class Polling(Protocol):
@@ -87,13 +105,56 @@ async def publish_topic_offers(
     allowed list gets nothing and nothing is recorded."""
     if allowed and offers.chat_id not in allowed:
         return
-    text = offers_text(offers.products)
-    if not await notifier.notify_topic(offers.chat_id, offers.thread_id, text):
+    delivered: list[OfferPrice] = []
+    waiting = list(zip(offers.products, offers.prices, strict=True))
+    for product, price in [w for w in waiting if photo_url(w[0])][:PHOTOS_PER_BATCH]:
+        caption = photo_caption(product)
+        message_id = await notifier.notify_topic_photo(
+            offers.chat_id,
+            offers.thread_id,
+            photo_url(product) or "",
+            caption,
+            photo_buttons(product),
+        )
+        if message_id is not None:
+            delivered.append(price.model_copy(update={"message_id": message_id, "block": caption}))
+    photographed = {(o.store, o.sku) for o in delivered}
+    rest = [(p, o) for p, o in waiting if (o.store, o.sku) not in photographed]
+    if rest:
+        message_id = await notifier.notify_topic(
+            offers.chat_id, offers.thread_id, offers_text([p for p, _ in rest])
+        )
+        if message_id is not None:
+            delivered.extend(
+                o.model_copy(
+                    update={"message_id": message_id, "position": n, "block": offer_block(p)}
+                )
+                for n, (p, o) in enumerate(rest)
+            )
+    if not delivered:
         return
     async with AsyncSession(get_engine(), expire_on_commit=False) as session:
         await mark_offers_published_handler(session).handle(
-            MarkOffersPublishedCommand(topic_id=offers.topic_id, prices=offers.prices)
+            MarkOffersPublishedCommand(topic_id=offers.topic_id, prices=delivered)
         )
+
+
+def photo_url(product: ProductContract) -> str | None:
+    """The picture to show when the offer is deep enough to deserve one."""
+    if percent_off(product.list_price, product.price) < PHOTO_MIN_PERCENT:
+        return None
+    return product.image_url
+
+
+async def end_offers(notifier: Notifier, allowed: Sequence[int], command: EndOffersCommand) -> None:
+    """Edits the published messages whose offer ended: the price of its product went back up."""
+    async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+        ended = await end_offers_handler(session).handle(command)
+    for message in ended:
+        if allowed and message.chat_id not in allowed:
+            continue
+        text = ended_text([(b.text, b.ended) for b in message.blocks])
+        await notifier.edit_topic_message(message.chat_id, message.message_id, text)
 
 
 async def scrape_round(notifier: Notifier, allowed: Sequence[int]) -> None:
@@ -108,11 +169,24 @@ async def scrape_round(notifier: Notifier, allowed: Sequence[int]) -> None:
                 await notifier.notify(text)
             async with AsyncSession(get_engine(), expire_on_commit=False) as session:
                 topic_offers = await select_topic_offers_handler(session).handle(
-                    SelectTopicOffersCommand(products)
+                    SelectTopicOffersCommand(
+                        products,
+                        record_lows=frozenset(
+                            (c.product.store, c.sku) for c in changes if c.record_low
+                        ),
+                    )
                 )
             # One message per topic and batch too.
             for batch in topic_offers:
                 await publish_topic_offers(notifier, allowed, batch)
+            # A price that went back up ends the offers published at the lower one.
+            rises = {
+                (c.product.store, c.sku): c.product.price
+                for c in changes
+                if c.product.price > c.old_price
+            }
+            if rises:
+                await end_offers(notifier, allowed, EndOffersCommand(prices=rises))
 
 
 async def scrape_forever(notifier: Notifier, interval_minutes: int, allowed: Sequence[int]) -> None:

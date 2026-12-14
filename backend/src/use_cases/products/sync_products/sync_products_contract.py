@@ -27,3 +27,6 @@ class ScrapedProduct(BaseModel):
 class PriceChange(BaseModel):
     product: ProductContract
     old_price: Decimal
+    # Which product the change is of, to find it again in a batch.
+    sku: str = ""
+    record_low: bool = False

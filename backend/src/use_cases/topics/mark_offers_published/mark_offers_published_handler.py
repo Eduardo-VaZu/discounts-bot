@@ -1,3 +1,4 @@
+from src.persistency.repositories.sent_offer import SentRecord
 from src.persistency.transactions import Repositories, UnitOfWork
 from src.use_cases.shared import Handler
 from src.use_cases.topics.mark_offers_published.mark_offers_published_command import (
@@ -17,7 +18,13 @@ class MarkOffersPublishedHandler(Handler[MarkOffersPublishedCommand, None]):
             if await repositories.topics.find_by_id(message.topic_id) is None:
                 return
             await repositories.sent_offers.upsert_prices(
-                message.topic_id, {(p.store, p.sku): p.price for p in message.prices}
+                message.topic_id,
+                {
+                    (p.store, p.sku): SentRecord(
+                        price=p.price, message_id=p.message_id, position=p.position, block=p.block
+                    )
+                    for p in message.prices
+                },
             )
 
         await self._unit_of_work.execute(work)
