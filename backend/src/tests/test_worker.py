@@ -18,6 +18,7 @@ from src.bot.messages import (
     photo_buttons,
     photo_caption,
     price_drops_text,
+    report_text,
 )
 from src.bot.topic_router import router as topic_router
 from src.notifications import Notifier
@@ -26,6 +27,7 @@ from src.use_cases.products.sync_products import PriceChange, ScrapedProduct, Sy
 from src.use_cases.topics.backfill_topic import BackfillTopicCommand
 from src.use_cases.topics.end_offers import EndedBlock, EndedMessage, EndOffersCommand
 from src.use_cases.topics.mark_offers_published import MarkOffersPublishedCommand
+from src.use_cases.topics.report_topics import ReportTopicsQuery, TopicReport
 from src.use_cases.topics.select_topic_offers import (
     OfferPrice,
     SelectTopicOffersCommand,
@@ -501,3 +503,57 @@ async def test_a_chat_off_the_allow_list_has_no_message_edited(
     await worker.scrape_round(notifier, (CHAT + 1,))
 
     assert notifier.edits == []
+
+
+def reports_returning(monkeypatch: pytest.MonkeyPatch, reports: list[TopicReport]) -> None:
+    class FakeReport:
+        async def handle(self, _query: ReportTopicsQuery) -> list[TopicReport]:
+            return reports
+
+    def report_step(_session: object) -> FakeReport:
+        return FakeReport()
+
+    monkeypatch.setattr(worker, "AsyncSession", FakeResource)
+    monkeypatch.setattr(worker, "get_engine", lambda: None)
+    monkeypatch.setattr(worker, "report_topics_handler", report_step)
+
+
+def report_of(thread_id: int, chat_id: int = CHAT) -> TopicReport:
+    return TopicReport(
+        chat_id=chat_id, thread_id=thread_id, published=3, ended=0, best=["<b>-90%</b> A"]
+    )
+
+
+async def test_each_topic_with_something_to_report_gets_it_in_its_own_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reports_returning(monkeypatch, [report_of(7), report_of(8)])
+    notifier = RecordingNotifier()
+
+    await worker.publish_reports(notifier, (CHAT,))
+
+    assert notifier.topic_texts == [
+        (CHAT, 7, report_text(report_of(7))),
+        (CHAT, 8, report_text(report_of(8))),
+    ]
+
+
+async def test_a_report_for_a_chat_off_the_allow_list_is_not_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reports_returning(monkeypatch, [report_of(7, chat_id=CHAT + 1)])
+    notifier = RecordingNotifier()
+
+    await worker.publish_reports(notifier, (CHAT,))
+
+    assert notifier.topic_texts == []
+
+
+async def test_a_report_is_not_recorded_as_an_offer(monkeypatch: pytest.MonkeyPatch) -> None:
+    marked: list[MarkOffersPublishedCommand] = []
+    round_with(monkeypatch, marked=marked)
+    reports_returning(monkeypatch, [report_of(7)])
+
+    await worker.publish_reports(RecordingNotifier(), ())
+
+    assert marked == []

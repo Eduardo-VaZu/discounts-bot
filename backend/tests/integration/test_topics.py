@@ -341,3 +341,11 @@ async def test_the_offers_of_a_record_low_are_marked(session: AsyncSession) -> N
         "Producto 1": True,
         "Producto 2": False,
     }
+
+
+async def test_a_published_offer_keeps_the_discount_it_had(session: AsyncSession) -> None:
+    await create(session, 11)
+
+    await select(session, product("a", "10"))  # 90% off
+
+    assert (await session.exec(sql_select(SentOffer))).one().percent == 90

@@ -21,7 +21,11 @@ class MarkOffersPublishedHandler(Handler[MarkOffersPublishedCommand, None]):
                 message.topic_id,
                 {
                     (p.store, p.sku): SentRecord(
-                        price=p.price, message_id=p.message_id, position=p.position, block=p.block
+                        price=p.price,
+                        message_id=p.message_id,
+                        position=p.position,
+                        block=p.block,
+                        percent=p.percent,
                     )
                     for p in message.prices
                 },

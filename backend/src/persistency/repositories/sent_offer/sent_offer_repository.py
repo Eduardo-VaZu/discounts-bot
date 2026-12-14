@@ -17,6 +17,7 @@ class SentRecord:
     message_id: int | None = None
     position: int = 0
     block: str | None = None
+    percent: int | None = None
 
 
 class SentOfferRepository(BaseRepository[SentOffer]):
@@ -46,6 +47,11 @@ class SentOfferRepository(BaseRepository[SentOffer]):
     @abstractmethod
     async def find_message(self, topic_id: UUID, message_id: int) -> list[SentOffer]:
         """The offers a topic published in one message, in their order."""
+
+    @abstractmethod
+    async def find_since(self, topic_id: UUID, window: timedelta) -> list[SentOffer]:
+        """The offers the topic published in the last `window`, by the database clock; a row with
+        no time is left out."""
 
     @abstractmethod
     async def count_since(self, topic_id: UUID, window: timedelta) -> int:

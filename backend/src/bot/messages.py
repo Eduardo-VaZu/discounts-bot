@@ -7,6 +7,7 @@ from html import escape
 from src.use_cases.products import ProductContract, percent_off
 from src.use_cases.products.sync_products import PriceChange
 from src.use_cases.topics import TopicContract
+from src.use_cases.topics.report_topics import TopicReport
 
 # A message holds 4096 characters: 8 blocks with a name cut at 90 stay far under it.
 DROPS_SHOWN = 8
@@ -156,6 +157,19 @@ def block(product: ProductContract, lead: str, before: Decimal | None) -> str:
 
 def short_name(name: str) -> str:
     return name if len(name) <= NAME_MAX else name[: NAME_MAX - 1].rstrip() + "…"
+
+
+def report_text(report: TopicReport) -> str:
+    """The hourly report of a topic as Telegram HTML: how many offers it published, how many of
+    them ended, and its best ones as they were published."""
+    published = (
+        "1 oferta publicada" if report.published == 1 else f"{report.published} ofertas publicadas"
+    )
+    if report.ended:
+        published += " · 1 terminada" if report.ended == 1 else f" · {report.ended} terminadas"
+    title = "La mejor" if len(report.best) == 1 else f"Las {len(report.best)} mejores"
+    best = "\n\n".join(report.best)
+    return f"<b>Resumen de la última hora</b>\n{published}\n\n<b>{title}</b>\n\n{best}"
 
 
 def ended_text(blocks: Sequence[tuple[str, bool]]) -> str:

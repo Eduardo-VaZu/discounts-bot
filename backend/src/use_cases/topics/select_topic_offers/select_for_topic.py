@@ -47,7 +47,15 @@ async def select_for_topic(
             ProductContract(**p.model_dump(), record_low=(p.store, p.sku) in record_lows)
             for p in shown
         ],
-        prices=[OfferPrice(store=p.store, sku=p.sku, price=p.price) for p in shown],
+        prices=[
+            OfferPrice(
+                store=p.store,
+                sku=p.sku,
+                price=p.price,
+                percent=percent_off(p.list_price, p.price),
+            )
+            for p in shown
+        ],
     )
 
 

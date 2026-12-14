@@ -1,10 +1,10 @@
 from collections.abc import Mapping, Sequence
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from itertools import batched
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, func, update
+from sqlalchemy import ColumnElement, DateTime, func, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -18,6 +18,12 @@ from src.persistency.repositories.sent_offer.sent_offer_repository import (
 
 # Skus per query: far under the driver's limit of bound parameters.
 LOOKUP_CHUNK = 1000
+
+
+def since(window: timedelta) -> ColumnElement[datetime]:
+    """The time `window` ago by the database clock, the same one that stamped sent_at, so no
+    clock of this process is involved."""
+    return func.clock_timestamp(type_=DateTime(timezone=True)) - window
 
 
 class SentOfferRepositoryAdapter(BaseRepositoryAdapter[SentOffer], SentOfferRepository):
@@ -57,6 +63,7 @@ class SentOfferRepositoryAdapter(BaseRepositoryAdapter[SentOffer], SentOfferRepo
                 "message_id": r.message_id,
                 "position": r.position,
                 "block": r.block,
+                "percent": r.percent,
                 "ended": False,
                 "sent_at": func.clock_timestamp(),
             }
@@ -71,6 +78,7 @@ class SentOfferRepositoryAdapter(BaseRepositoryAdapter[SentOffer], SentOfferRepo
                 "message_id": statement.excluded.message_id,
                 "position": statement.excluded.position,
                 "block": statement.excluded.block,
+                "percent": statement.excluded.percent,
                 "ended": False,
                 "sent_at": statement.excluded.sent_at,
             },
@@ -111,12 +119,16 @@ class SentOfferRepositoryAdapter(BaseRepositoryAdapter[SentOffer], SentOfferRepo
         )
         return list((await self._session.exec(statement)).all())
 
+    async def find_since(self, topic_id: UUID, window: timedelta) -> list[SentOffer]:
+        statement = select(SentOffer).where(
+            SentOffer.topic_id == topic_id, col(SentOffer.sent_at) >= since(window)
+        )
+        return list((await self._session.exec(statement)).all())
+
     async def count_since(self, topic_id: UUID, window: timedelta) -> int:
-        # The same clock that stamped sent_at, so no clock of this process is involved.
-        since = func.clock_timestamp(type_=DateTime(timezone=True)) - window
         statement = (
             select(func.count())
             .select_from(SentOffer)
-            .where(SentOffer.topic_id == topic_id, col(SentOffer.sent_at) >= since)
+            .where(SentOffer.topic_id == topic_id, col(SentOffer.sent_at) >= since(window))
         )
         return (await self._session.exec(statement)).one()

@@ -9,6 +9,7 @@ from src.use_cases.topics.delete_topic import DeleteTopicHandler
 from src.use_cases.topics.end_offers import EndOffersHandler
 from src.use_cases.topics.list_topics import ListTopicsHandler
 from src.use_cases.topics.mark_offers_published import MarkOffersPublishedHandler
+from src.use_cases.topics.report_topics import ReportTopicsHandler
 from src.use_cases.topics.select_topic_offers import SelectTopicOffersHandler
 from src.use_cases.topics.update_topic import UpdateTopicHandler
 
@@ -43,3 +44,7 @@ def mark_offers_published_handler(session: AsyncSession) -> MarkOffersPublishedH
 
 def end_offers_handler(session: AsyncSession) -> EndOffersHandler:
     return EndOffersHandler(unit_of_work(session))
+
+
+def report_topics_handler(session: AsyncSession) -> ReportTopicsHandler:
+    return ReportTopicsHandler(unit_of_work(session))

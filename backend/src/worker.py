@@ -19,6 +19,7 @@ from src.bot.messages import (
     photo_buttons,
     photo_caption,
     price_drops_text,
+    report_text,
 )
 from src.bot.topic_router import router as topic_router
 from src.config import get_engine, get_settings
@@ -57,12 +58,14 @@ from src.use_cases.topics.dependencies import (
     end_offers_handler,
     list_topics_handler,
     mark_offers_published_handler,
+    report_topics_handler,
     select_topic_offers_handler,
     update_topic_handler,
 )
 from src.use_cases.topics.end_offers import EndOffersCommand
 from src.use_cases.topics.list_topics import ListTopicsQuery
 from src.use_cases.topics.mark_offers_published import MarkOffersPublishedCommand
+from src.use_cases.topics.report_topics import ReportTopicsQuery
 from src.use_cases.topics.select_topic_offers import (
     OfferPrice,
     SelectTopicOffersCommand,
@@ -72,6 +75,7 @@ from src.use_cases.topics.update_topic import UpdateTopicCommand
 
 logger = logging.getLogger("worker")
 HEARTBEAT = Path("/tmp/worker-heartbeat")
+REPORT_INTERVAL_SECONDS = 3600
 
 
 class Polling(Protocol):
@@ -171,6 +175,27 @@ async def scrape_round(notifier: Notifier, allowed: Sequence[int]) -> None:
             }
             if rises:
                 await end_offers(notifier, allowed, EndOffersCommand(prices=rises))
+
+
+async def publish_reports(notifier: Notifier, allowed: Sequence[int]) -> None:
+    """Posts, in each topic that published something in the last hour, a report of it. A report is
+    not an offer: nothing is recorded, and one that Telegram refuses is not sent again."""
+    async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+        reports = await report_topics_handler(session).handle(ReportTopicsQuery())
+    for report in reports:
+        if allowed and report.chat_id not in allowed:
+            continue
+        await notifier.notify_topic(report.chat_id, report.thread_id, report_text(report))
+
+
+async def report_forever(notifier: Notifier, allowed: Sequence[int]) -> None:
+    while True:
+        await asyncio.sleep(REPORT_INTERVAL_SECONDS)
+        # Like a scraping round: a failed report is logged and the next hour tries again.
+        try:
+            await publish_reports(notifier, allowed)
+        except Exception:
+            logger.exception("hourly report failed")
 
 
 async def scrape_forever(notifier: Notifier, interval_minutes: int, allowed: Sequence[int]) -> None:
@@ -301,7 +326,10 @@ async def main() -> None:
     dispatcher.include_router(router)
     dispatcher.include_router(topic_router)
     await asyncio.gather(
-        heartbeat(), scrape_forever(notifier, interval, allowed), poll(dispatcher, bot)
+        heartbeat(),
+        scrape_forever(notifier, interval, allowed),
+        report_forever(notifier, allowed),
+        poll(dispatcher, bot),
     )
 
 
