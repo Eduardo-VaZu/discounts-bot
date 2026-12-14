@@ -11,8 +11,9 @@ from src.use_cases.topics.select_topic_offers.select_topic_offers_contract impor
 )
 from src.use_cases.topics.select_topic_offers.topic_matcher import topic_takes
 
-# One Telegram message holds this many offer blocks (see bot/messages.py). The offers a topic
-# does not get now stay unpublished, so the next round sends them: a topic never floods.
+# Each offer is its own message, paced by the notifier, so a batch is capped to keep a topic from
+# flooding the group and holding up the scraping. The offers a topic does not get now stay
+# unpublished, so the next round sends them. The hourly cap of a topic replaces this one.
 TOPIC_OFFERS_PER_BATCH = 8
 
 

@@ -285,38 +285,45 @@ def offers_of(*deals: tuple[ProductContract, OfferPrice]) -> TopicOffers:
     )
 
 
-async def test_a_big_discount_with_a_picture_goes_as_a_photo_with_buttons(
+async def test_every_offer_with_a_picture_goes_as_its_own_photo_with_buttons(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     marked: list[MarkOffersPublishedCommand] = []
     round_with(monkeypatch, marked=marked)
-    big, small = deal("1", 30), deal("2", 80)
+    first, second = deal("1", 30), deal("2", 80)
     notifier = RecordingNotifier()
 
-    await worker.publish_topic_offers(notifier, (CHAT,), offers_of(big, small))
+    await worker.publish_topic_offers(notifier, (CHAT,), offers_of(first, second))
 
+    # A 20% offer gets its photo too: there is no minimum discount for it any more.
     assert notifier.topic_photos == [
-        (CHAT, THREAD, "https://x/p.jpg", photo_caption(big[0]), photo_buttons(big[0]))
+        (CHAT, THREAD, "https://x/p.jpg", photo_caption(p), photo_buttons(p))
+        for p in (first[0], second[0])
     ]
-    assert notifier.topic_texts == [(CHAT, THREAD, offers_text([small[0]]))]
+    assert notifier.topic_texts == []
     assert [(p.sku, p.message_id, p.position) for p in marked[0].prices] == [
         ("1", 701, 0),
         ("2", 702, 0),
     ]
-    assert marked[0].prices[0].block == photo_caption(big[0])
+    assert [p.block for p in marked[0].prices] == [
+        photo_caption(first[0]),
+        photo_caption(second[0]),
+    ]
 
 
-async def test_a_big_discount_with_no_picture_stays_in_the_text(
+async def test_an_offer_with_no_picture_goes_as_its_own_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    round_with(monkeypatch)
-    big = deal("1", 30, image=None)
+    marked: list[MarkOffersPublishedCommand] = []
+    round_with(monkeypatch, marked=marked)
+    plain = deal("1", 30, image=None)
     notifier = RecordingNotifier()
 
-    await worker.publish_topic_offers(notifier, (CHAT,), offers_of(big))
+    await worker.publish_topic_offers(notifier, (CHAT,), offers_of(plain))
 
     assert notifier.topic_photos == []
-    assert notifier.topic_texts == [(CHAT, THREAD, offers_text([big[0]]))]
+    assert notifier.topic_texts == [(CHAT, THREAD, offer_block(plain[0]))]
+    assert marked[0].prices[0].block == offer_block(plain[0])
 
 
 async def test_a_photo_telegram_refuses_falls_back_to_the_text(
@@ -324,28 +331,46 @@ async def test_a_photo_telegram_refuses_falls_back_to_the_text(
 ) -> None:
     marked: list[MarkOffersPublishedCommand] = []
     round_with(monkeypatch, marked=marked)
-    big = deal("1", 30)
+    offer = deal("1", 30)
     notifier = RecordingNotifier(photos_delivered=False)
 
-    await worker.publish_topic_offers(notifier, (CHAT,), offers_of(big))
+    await worker.publish_topic_offers(notifier, (CHAT,), offers_of(offer))
 
-    assert notifier.topic_texts == [(CHAT, THREAD, offers_text([big[0]]))]
-    assert [p.sku for p in marked[0].prices] == ["1"]
+    assert notifier.topic_texts == [(CHAT, THREAD, offer_block(offer[0]))]
+    [price] = marked[0].prices
+    assert (price.sku, price.message_id, price.block) == ("1", 701, offer_block(offer[0]))
 
 
-async def test_only_the_biggest_discounts_of_a_batch_get_a_photo(
+async def test_an_offer_whose_photo_and_text_are_both_refused_stays_unrecorded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    round_with(monkeypatch)
-    deals = [deal(str(n), 10 + n) for n in range(worker.PHOTOS_PER_BATCH + 2)]
+    marked: list[MarkOffersPublishedCommand] = []
+    round_with(monkeypatch, marked=marked)
+    notifier = RecordingNotifier(delivers=False, photos_delivered=False)
+
+    await worker.publish_topic_offers(notifier, (CHAT,), offers_of(deal("1", 30)))
+
+    assert len(notifier.topic_photos) == 1
+    assert len(notifier.topic_texts) == 1  # the text was tried after the photo
+    assert marked == []
+
+
+async def test_a_batch_is_one_message_per_offer_and_each_one_is_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marked: list[MarkOffersPublishedCommand] = []
+    round_with(monkeypatch, marked=marked)
+    deals = [deal(str(n), 10 + n, image=None if n % 2 else "https://x/p.jpg") for n in range(5)]
     notifier = RecordingNotifier()
 
     await worker.publish_topic_offers(notifier, (CHAT,), offers_of(*deals))
 
-    assert len(notifier.topic_photos) == worker.PHOTOS_PER_BATCH
-    assert notifier.topic_texts == [
-        (CHAT, THREAD, offers_text([p for p, _ in deals[worker.PHOTOS_PER_BATCH :]]))
-    ]
+    assert len(notifier.topic_photos) == 3
+    assert [t for _, _, t in notifier.topic_texts] == [offer_block(deals[n][0]) for n in (1, 3)]
+    # No message holds two offers: every recorded offer has a message of its own.
+    recorded = [p.message_id for p in marked[0].prices]
+    assert len(recorded) == len(set(recorded)) == 5
+    assert [p.sku for p in marked[0].prices] == ["0", "1", "2", "3", "4"]
 
 
 def backfill_returning(monkeypatch: pytest.MonkeyPatch, offers: TopicOffers | None) -> None:

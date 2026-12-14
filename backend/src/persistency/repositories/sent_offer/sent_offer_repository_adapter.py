@@ -3,7 +3,7 @@ from decimal import Decimal
 from itertools import batched
 from uuid import UUID, uuid4
 
-from sqlalchemy import update
+from sqlalchemy import func, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
@@ -57,6 +57,7 @@ class SentOfferRepositoryAdapter(BaseRepositoryAdapter[SentOffer], SentOfferRepo
                 "position": r.position,
                 "block": r.block,
                 "ended": False,
+                "sent_at": func.clock_timestamp(),
             }
             for (store, sku), r in records.items()
         ]
@@ -70,6 +71,7 @@ class SentOfferRepositoryAdapter(BaseRepositoryAdapter[SentOffer], SentOfferRepo
                 "position": statement.excluded.position,
                 "block": statement.excluded.block,
                 "ended": False,
+                "sent_at": statement.excluded.sent_at,
             },
         )
         await self._session.exec(statement)

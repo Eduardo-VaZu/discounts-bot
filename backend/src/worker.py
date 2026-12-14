@@ -16,7 +16,6 @@ from src.bot.commands import COMMANDS
 from src.bot.messages import (
     ended_text,
     offer_block,
-    offers_text,
     photo_buttons,
     photo_caption,
     price_drops_text,
@@ -28,7 +27,7 @@ from src.notifications.log_notifier_adapter import LogNotifierAdapter
 from src.notifications.telegram_notifier_adapter import TelegramNotifierAdapter
 from src.scraping import new_http_client, scrape_all
 from src.scraping.stores import STORES
-from src.use_cases.products import CategoryContract, ProductContract, percent_off
+from src.use_cases.products import CategoryContract, ProductContract
 from src.use_cases.products.dependencies import (
     list_categories_handler,
     search_discounted_products_handler,
@@ -74,11 +73,6 @@ from src.use_cases.topics.update_topic import UpdateTopicCommand
 logger = logging.getLogger("worker")
 HEARTBEAT = Path("/tmp/worker-heartbeat")
 
-# An offer this deep gets its own message with the product photo. Few per batch: a group takes
-# about 20 messages a minute, and the rest of the batch still goes as one text.
-PHOTO_MIN_PERCENT = 60
-PHOTOS_PER_BATCH = 3
-
 
 class Polling(Protocol):
     """What the worker calls on aiogram's Dispatcher. Its own start_polling has an Unknown in
@@ -100,37 +94,17 @@ async def heartbeat() -> None:
 async def publish_topic_offers(
     notifier: Notifier, allowed: Sequence[int], offers: TopicOffers
 ) -> None:
-    """Sends the offers to their topic and records them only if Telegram delivered them: a
-    refused send leaves them unrecorded, so the next round selects them again. A chat off the
-    allowed list gets nothing and nothing is recorded."""
+    """Sends each offer to its topic as its own message and records it only if Telegram
+    delivered it: a refused send leaves it unrecorded, so the next round selects it again. A chat
+    off the allowed list gets nothing and nothing is recorded."""
     if allowed and offers.chat_id not in allowed:
         return
     delivered: list[OfferPrice] = []
-    waiting = list(zip(offers.products, offers.prices, strict=True))
-    for product, price in [w for w in waiting if photo_url(w[0])][:PHOTOS_PER_BATCH]:
-        caption = photo_caption(product)
-        message_id = await notifier.notify_topic_photo(
-            offers.chat_id,
-            offers.thread_id,
-            photo_url(product) or "",
-            caption,
-            photo_buttons(product),
-        )
-        if message_id is not None:
-            delivered.append(price.model_copy(update={"message_id": message_id, "block": caption}))
-    photographed = {(o.store, o.sku) for o in delivered}
-    rest = [(p, o) for p, o in waiting if (o.store, o.sku) not in photographed]
-    if rest:
-        message_id = await notifier.notify_topic(
-            offers.chat_id, offers.thread_id, offers_text([p for p, _ in rest])
-        )
-        if message_id is not None:
-            delivered.extend(
-                o.model_copy(
-                    update={"message_id": message_id, "position": n, "block": offer_block(p)}
-                )
-                for n, (p, o) in enumerate(rest)
-            )
+    for product, price in zip(offers.products, offers.prices, strict=True):
+        sent = await publish_offer(notifier, offers, product)
+        if sent is not None:
+            message_id, block = sent
+            delivered.append(price.model_copy(update={"message_id": message_id, "block": block}))
     if not delivered:
         return
     async with AsyncSession(get_engine(), expire_on_commit=False) as session:
@@ -139,11 +113,21 @@ async def publish_topic_offers(
         )
 
 
-def photo_url(product: ProductContract) -> str | None:
-    """The picture to show when the offer is deep enough to deserve one."""
-    if percent_off(product.list_price, product.price) < PHOTO_MIN_PERCENT:
-        return None
-    return product.image_url
+async def publish_offer(
+    notifier: Notifier, offers: TopicOffers, product: ProductContract
+) -> tuple[int, str] | None:
+    """One offer as one message: a photo when it has a picture, the text when it has none or
+    Telegram refused the photo. The id of the message and what it said, or None."""
+    if product.image_url:
+        caption = photo_caption(product)
+        message_id = await notifier.notify_topic_photo(
+            offers.chat_id, offers.thread_id, product.image_url, caption, photo_buttons(product)
+        )
+        if message_id is not None:
+            return message_id, caption
+    block = offer_block(product)
+    message_id = await notifier.notify_topic(offers.chat_id, offers.thread_id, block)
+    return None if message_id is None else (message_id, block)
 
 
 async def end_offers(notifier: Notifier, allowed: Sequence[int], command: EndOffersCommand) -> None:
