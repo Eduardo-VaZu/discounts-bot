@@ -5,8 +5,14 @@ from aiogram.types import Message
 
 from src.bot.category_callbacks import ShowExcel, ShowOffers
 from src.bot.keyboards import categories_keyboard, excel_keyboard
-from src.bot.messages import categories_prompt_text, no_offers_saved_text, offers_text
+from src.bot.messages import (
+    categories_prompt_text,
+    excel_prompt_text,
+    no_offers_saved_text,
+    offer_text,
+)
 from src.bot.telegram_router import categories, show_excel, show_offers
+from src.bot.tests.fake_notifier import FakeNotifier
 from src.use_cases.products import CategoryContract, ProductContract
 from src.use_cases.products.search_discounted_products import SearchDiscountedProductsQuery
 
@@ -27,6 +33,8 @@ def press() -> tuple[MagicMock, AsyncMock]:
     message = MagicMock(spec=Message)
     message.answer = AsyncMock()
     message.answer_document = AsyncMock()
+    message.chat = MagicMock(id=55)
+    message.is_topic_message = False
     callback = MagicMock()
     callback.answer = AsyncMock()
     callback.message = message
@@ -54,16 +62,18 @@ async def test_categories_with_no_offers_says_so_with_no_buttons() -> None:
     message.answer.assert_awaited_once_with(no_offers_saved_text())
 
 
-async def test_pressing_a_category_shows_its_offers_with_the_excel_button() -> None:
+async def test_pressing_a_category_shows_its_offers_one_by_one_with_the_excel_button() -> None:
     callback, answer = press()
-    search = AsyncMock(return_value=[offer("A")])
+    search, notifier = AsyncMock(return_value=[offer("A")]), FakeNotifier()
 
-    await show_offers(callback, ShowOffers(name="Bebidas"), search)
+    await show_offers(callback, ShowOffers(name="Bebidas"), search, notifier)
 
     callback.answer.assert_awaited_once()
     search.assert_awaited_once_with(SearchDiscountedProductsQuery(category="Bebidas"))
-    assert answer.call_args.args[0] == offers_text([offer("A")])
-    assert answer.call_args.kwargs["reply_markup"] == excel_keyboard("Bebidas")
+    assert notifier.texts == [(55, None, offer_text(offer("A")))]
+    answer.assert_awaited_once_with(
+        excel_prompt_text("Bebidas"), reply_markup=excel_keyboard("Bebidas")
+    )
 
 
 async def test_pressing_the_excel_button_sends_that_category_as_a_workbook() -> None:
@@ -81,9 +91,9 @@ async def test_a_press_whose_message_is_gone_does_nothing_but_stop_the_spinner()
     callback = MagicMock()
     callback.answer = AsyncMock()
     callback.message = None
-    search = AsyncMock()
+    search, notifier = AsyncMock(), FakeNotifier()
 
-    await show_offers(callback, ShowOffers(name="Bebidas"), search)
+    await show_offers(callback, ShowOffers(name="Bebidas"), search, notifier)
 
     callback.answer.assert_awaited_once()
     search.assert_not_called()

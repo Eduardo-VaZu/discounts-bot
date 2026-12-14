@@ -43,23 +43,17 @@ class TelegramNotifierAdapter(Notifier):
         # When each chat may get its next message.
         self._free_at: dict[int, float] = {}
 
-    async def notify(self, text: str) -> None:
-        for chat_id in await self._list_chats():
-            # One chat that fails never keeps the message from the others.
-            try:
-                await self._send(chat_id, text)
-            except TelegramForbiddenError:
-                # The user blocked the bot or left the chat: they will not get any message.
-                logger.info("chat %s blocked the bot, it is unsubscribed", chat_id)
-                await self._forget_chat(chat_id)
-            except TelegramAPIError:
-                logger.exception("could not notify chat %s", chat_id)
+    async def subscribers(self) -> list[int]:
+        return await self._list_chats()
 
-    async def notify_topic(self, chat_id: int, thread_id: int, text: str) -> int | None:
+    async def notify_topic(self, chat_id: int, thread_id: int | None, text: str) -> int | None:
         # A topic deleted by hand or a bot with no right to write there must not stop the round;
         # the caller learns it from the None and keeps the offers for the next round.
         try:
             return await self._send(chat_id, text, thread_id)
+        except TelegramForbiddenError:
+            await self._forget(chat_id)
+            return None
         except TelegramAPIError:
             logger.exception("could not publish in topic %s of chat %s", thread_id, chat_id)
             return None
@@ -67,7 +61,7 @@ class TelegramNotifierAdapter(Notifier):
     async def notify_topic_photo(
         self,
         chat_id: int,
-        thread_id: int,
+        thread_id: int | None,
         photo_url: str,
         caption: str,
         buttons: Sequence[tuple[str, str]],
@@ -87,6 +81,9 @@ class TelegramNotifierAdapter(Notifier):
                     ),
                 ),
             )
+        except TelegramForbiddenError:
+            await self._forget(chat_id)
+            return None
         except TelegramAPIError:
             logger.exception("could not send a photo to topic %s of chat %s", thread_id, chat_id)
             return None
@@ -129,6 +126,11 @@ class TelegramNotifierAdapter(Notifier):
             ),
         )
         return sent.message_id
+
+    async def _forget(self, chat_id: int) -> None:
+        # The user blocked the bot or left the chat: it will not get any message.
+        logger.info("chat %s blocked the bot, it is unsubscribed", chat_id)
+        await self._forget_chat(chat_id)
 
     async def _paced[T](self, chat_id: int, call: Callable[[], Awaitable[T]]) -> T:
         """Runs a call to Telegram no sooner than the chat's pace allows. If Telegram still says

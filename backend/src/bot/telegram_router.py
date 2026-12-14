@@ -6,25 +6,27 @@ import re
 from collections.abc import Awaitable, Callable
 
 from aiogram import Router
-from aiogram.enums import ParseMode
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import BufferedInputFile, CallbackQuery, LinkPreviewOptions, Message
+from aiogram.types import BufferedInputFile, CallbackQuery, Message
 
 from src.bot.allowed_chat import allowed_chat
 from src.bot.category_callbacks import ShowExcel, ShowOffers
 from src.bot.keyboards import categories_keyboard, excel_keyboard
 from src.bot.messages import (
     categories_prompt_text,
+    excel_prompt_text,
+    no_offers_in_category_text,
     no_offers_saved_text,
-    offers_text,
+    no_products_found_text,
     offers_usage_text,
-    products_text,
     search_usage_text,
     start_text,
     stop_text,
     stores_text,
 )
+from src.bot.offer_delivery import send_offer
 from src.bot.offers_workbook import offers_workbook
+from src.notifications import Notifier
 from src.scraping.stores import STORES
 from src.use_cases.products import CategoryContract, ProductContract
 from src.use_cases.products.list_categories import ListCategoriesQuery
@@ -69,17 +71,18 @@ async def stores(message: Message) -> None:
 
 
 @router.message(Command("buscar"))
-async def search(message: Message, command: CommandObject, search_products: SearchProducts) -> None:
+async def search(
+    message: Message, command: CommandObject, search_products: SearchProducts, notifier: Notifier
+) -> None:
     text = (command.args or "").strip()
     if not text:
         await message.answer(search_usage_text())
         return
     found = await search_products(SearchProductsQuery(text=text))
-    await message.answer(
-        products_text(found),
-        parse_mode=ParseMode.HTML,
-        link_preview_options=LinkPreviewOptions(is_disabled=True),
-    )
+    if not found:
+        await message.answer(no_products_found_text())
+        return
+    await reply_with_offers(notifier, message, found)
 
 
 @router.message(Command("categorias"))
@@ -96,10 +99,13 @@ async def show_offers(
     callback: CallbackQuery,
     callback_data: ShowOffers,
     search_discounted_products: SearchDiscountedProducts,
+    notifier: Notifier,
 ) -> None:
     await callback.answer()  # stops the spinner on the button
     if isinstance(callback.message, Message):
-        await send_offers(callback.message, callback_data.name, search_discounted_products)
+        await send_offers(
+            callback.message, callback_data.name, search_discounted_products, notifier
+        )
 
 
 @router.callback_query(ShowExcel.filter())
@@ -115,13 +121,16 @@ async def show_excel(
 
 @router.message(Command("ofertas"))
 async def offers(
-    message: Message, command: CommandObject, search_discounted_products: SearchDiscountedProducts
+    message: Message,
+    command: CommandObject,
+    search_discounted_products: SearchDiscountedProducts,
+    notifier: Notifier,
 ) -> None:
     category = (command.args or "").strip()
     if not category:
         await message.answer(offers_usage_text())
         return
-    await send_offers(message, category, search_discounted_products)
+    await send_offers(message, category, search_discounted_products, notifier)
 
 
 @router.message(Command("excel"))
@@ -132,15 +141,27 @@ async def excel(
 
 
 async def send_offers(
-    message: Message, category: str, search_discounted_products: SearchDiscountedProducts
+    message: Message,
+    category: str,
+    search_discounted_products: SearchDiscountedProducts,
+    notifier: Notifier,
 ) -> None:
     products = await search_discounted_products(SearchDiscountedProductsQuery(category=category))
-    await message.answer(
-        offers_text(products),
-        parse_mode=ParseMode.HTML,
-        link_preview_options=LinkPreviewOptions(is_disabled=True),
-        reply_markup=excel_keyboard(category) if products else None,
-    )
+    if not products:
+        await message.answer(no_offers_in_category_text())
+        return
+    await reply_with_offers(notifier, message, products)
+    # The Excel is the way to the rest: it comes after the last offer, where the eyes end.
+    await message.answer(excel_prompt_text(category), reply_markup=excel_keyboard(category))
+
+
+async def reply_with_offers(
+    notifier: Notifier, message: Message, products: list[ProductContract]
+) -> None:
+    """Each product as its own message, in the topic the command was written in, if any."""
+    thread_id = message.message_thread_id if message.is_topic_message else None
+    for product in products:
+        await send_offer(notifier, message.chat.id, thread_id, product)
 
 
 async def send_excel(

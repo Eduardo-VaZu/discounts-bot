@@ -30,6 +30,10 @@ An opportunity to capture, plus a pain. Today a topic gets up to 8 offers glued 
   - **intent:** Once an hour, each active topic gets, inside the topic itself, one report of what it published in the last hour. Its content follows the topic's own discount range and categories.
   - **success:** After an hour in which a topic published 12 offers, it receives exactly one report message with the count 12, the top 5 by discount and the number ended. An hour with nothing published sends no report.
 
+- **CAP-5**
+  - **intent:** Every offer the bot shows, in the commands and in the price drops to subscribers, looks like a topic offer.
+  - **success:** `/ofertas`, `/categorias` and `/buscar` answer with one message per product, a photo with caption and buttons or a text with links, and a price drop reaches each subscriber the same way with the previous price struck. No command answers with several offers in one message.
+
 ## Constraints
 
 - Pacing is per chat, not per topic: every topic of a group shares the group's limit.
@@ -42,7 +46,6 @@ An opportunity to capture, plus a pain. Today a topic gets up to 8 offers glued 
 ## Non-goals
 
 - `/alerta`, `/top` and the pinned legend (ideas 9, 10, 11) and the overlap of topic ranges: each gets its own spec.
-- Changing the grouped "Bajaron de precio" message sent to subscribers.
 - Editing `max_per_hour` from `/tema editar`.
 - A "siguiente" pagination button in `/ofertas`: one message per offer in topics removes the need there.
 - A report across groups or across the whole catalog.
@@ -58,5 +61,4 @@ Over a full scraping round, each topic of the group shows one message per offer 
 
 ## Open Questions
 
-- Should the grouped "Bajaron de precio" message to subscribers also become one message per drop? Assumed no.
 - Topic ranges can overlap (an offer of exactly 80% fits both 60-80 and 80-99): should `/tema crear` reject overlaps in the same categories? Outside this spec, raised because per-offer messages make a duplicate more visible.

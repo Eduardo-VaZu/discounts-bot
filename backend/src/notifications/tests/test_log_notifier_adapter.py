@@ -14,3 +14,7 @@ async def test_a_topic_photo_counts_as_delivered() -> None:
 
 async def test_an_edit_counts_as_done() -> None:
     assert await LogNotifierAdapter().edit_topic_message(-100, 1, "text")
+
+
+async def test_the_log_has_one_stand_in_subscriber() -> None:
+    assert await LogNotifierAdapter().subscribers() == [0]

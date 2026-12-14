@@ -13,14 +13,8 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.bot import router
 from src.bot.commands import COMMANDS
-from src.bot.messages import (
-    ended_text,
-    offer_block,
-    photo_buttons,
-    photo_caption,
-    price_drops_text,
-    report_text,
-)
+from src.bot.messages import ended_text, more_drops_text, report_text
+from src.bot.offer_delivery import biggest_drops, send_offer
 from src.bot.topic_router import router as topic_router
 from src.config import get_engine, get_settings
 from src.notifications import Notifier
@@ -38,7 +32,7 @@ from src.use_cases.products.dependencies import (
 from src.use_cases.products.list_categories import ListCategoriesQuery
 from src.use_cases.products.search_discounted_products import SearchDiscountedProductsQuery
 from src.use_cases.products.search_products import SearchProductsQuery
-from src.use_cases.products.sync_products import SyncProductsCommand
+from src.use_cases.products.sync_products import PriceChange, SyncProductsCommand
 from src.use_cases.subscribers.dependencies import (
     list_subscribers_handler,
     subscribe_chat_handler,
@@ -76,6 +70,9 @@ from src.use_cases.topics.update_topic import UpdateTopicCommand
 logger = logging.getLogger("worker")
 HEARTBEAT = Path("/tmp/worker-heartbeat")
 REPORT_INTERVAL_SECONDS = 3600
+# The drops of a batch each chat is told one by one; the rest are only counted, so one scraping
+# batch never fills a chat with offers.
+DROPS_SHOWN = 8
 
 
 class Polling(Protocol):
@@ -105,7 +102,7 @@ async def publish_topic_offers(
         return
     delivered: list[OfferPrice] = []
     for product, price in zip(offers.products, offers.prices, strict=True):
-        sent = await publish_offer(notifier, offers, product)
+        sent = await send_offer(notifier, offers.chat_id, offers.thread_id, product)
         if sent is not None:
             message_id, block = sent
             delivered.append(price.model_copy(update={"message_id": message_id, "block": block}))
@@ -117,21 +114,21 @@ async def publish_topic_offers(
         )
 
 
-async def publish_offer(
-    notifier: Notifier, offers: TopicOffers, product: ProductContract
-) -> tuple[int, str] | None:
-    """One offer as one message: a photo when it has a picture, the text when it has none or
-    Telegram refused the photo. The id of the message and what it said, or None."""
-    if product.image_url:
-        caption = photo_caption(product)
-        message_id = await notifier.notify_topic_photo(
-            offers.chat_id, offers.thread_id, product.image_url, caption, photo_buttons(product)
-        )
-        if message_id is not None:
-            return message_id, caption
-    block = offer_block(product)
-    message_id = await notifier.notify_topic(offers.chat_id, offers.thread_id, block)
-    return None if message_id is None else (message_id, block)
+async def tell_drops(notifier: Notifier, changes: Sequence[PriceChange]) -> None:
+    """Tells every subscriber the biggest price drops of a batch, each as its own message like
+    any offer. A chat that cannot be reached gets one try, not the rest of the batch."""
+    drops = biggest_drops(changes)
+    if not drops:
+        return
+    for chat_id in await notifier.subscribers():
+        for change in drops[:DROPS_SHOWN]:
+            if await send_offer(notifier, chat_id, None, change.product, change.old_price) is None:
+                break
+        else:
+            if len(drops) > DROPS_SHOWN:
+                await notifier.notify_topic(
+                    chat_id, None, more_drops_text(len(drops) - DROPS_SHOWN)
+                )
 
 
 async def end_offers(notifier: Notifier, allowed: Sequence[int], command: EndOffersCommand) -> None:
@@ -151,10 +148,8 @@ async def scrape_round(notifier: Notifier, allowed: Sequence[int]) -> None:
         async for products in scrape_all(STORES, http):
             async with AsyncSession(get_engine(), expire_on_commit=False) as session:
                 changes = await sync_products_handler(session).handle(SyncProductsCommand(products))
-            # One message per batch, never one per product: the chats are not flooded. It goes
-            # before the topics: the price change is saved and never detected again.
-            if (text := price_drops_text(changes)) is not None:
-                await notifier.notify(text)
+            # It goes before the topics: the price change is saved and never detected again.
+            await tell_drops(notifier, changes)
             async with AsyncSession(get_engine(), expire_on_commit=False) as session:
                 topic_offers = await select_topic_offers_handler(session).handle(
                     SelectTopicOffersCommand(
@@ -272,11 +267,12 @@ async def forget_chat(chat_id: int) -> None:
 
 
 def dispatcher_data(
-    allowed: Sequence[int], fill_topic: Callable[[int, int], Awaitable[None]]
+    allowed: Sequence[int], fill_topic: Callable[[int, int], Awaitable[None]], notifier: Notifier
 ) -> dict[str, object]:
     """What aiogram gives the handlers, by the name of their parameter."""
     return {
         "allowed_chat_ids": allowed,
+        "notifier": notifier,
         "search_products": search_products,
         "search_discounted_products": search_discounted_products,
         "list_categories": list_categories,
@@ -322,7 +318,7 @@ async def main() -> None:
         await fill_topic(notifier, allowed, chat_id, thread_id)
 
     dispatcher = Dispatcher()
-    dispatcher.workflow_data.update(dispatcher_data(allowed, fill_topic_of))
+    dispatcher.workflow_data.update(dispatcher_data(allowed, fill_topic_of, notifier))
     dispatcher.include_router(router)
     dispatcher.include_router(topic_router)
     await asyncio.gather(

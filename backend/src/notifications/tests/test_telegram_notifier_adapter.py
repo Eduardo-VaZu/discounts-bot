@@ -5,17 +5,10 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from src.notifications.telegram_notifier_adapter import TelegramNotifierAdapter
 
 
-async def test_sends_the_text_to_every_subscribed_chat() -> None:
-    bot, forget_chat = AsyncMock(), AsyncMock()
+async def test_the_subscribers_are_the_chats_the_list_gives() -> None:
+    notifier = TelegramNotifierAdapter(AsyncMock(), AsyncMock(return_value=[1, 2]), AsyncMock())
 
-    await TelegramNotifierAdapter(bot, AsyncMock(return_value=[1, 2]), forget_chat).notify("hi")
-
-    assert [c.args for c in bot.send_message.call_args_list] == [(1, "hi"), (2, "hi")]
-    # The text is HTML and a link in it must not open a preview per product.
-    kwargs = bot.send_message.call_args.kwargs
-    assert kwargs["parse_mode"] == "HTML"
-    assert kwargs["link_preview_options"].is_disabled
-    forget_chat.assert_not_called()
+    assert await notifier.subscribers() == [1, 2]
 
 
 async def test_a_topic_gets_the_text_in_its_own_thread() -> None:
@@ -47,15 +40,40 @@ async def test_a_topic_that_cannot_be_written_to_is_reported_as_not_delivered() 
     assert delivered is None
 
 
-async def test_a_chat_that_blocked_the_bot_is_forgotten_and_the_others_still_get_it() -> None:
+async def test_a_text_to_a_chat_that_blocked_the_bot_forgets_the_chat() -> None:
     bot, forget_chat = AsyncMock(), AsyncMock()
-    blocked = TelegramForbiddenError(method=MagicMock(), message="Forbidden: bot was blocked")
-    bot.send_message.side_effect = [blocked, MagicMock()]
+    bot.send_message.side_effect = TelegramForbiddenError(
+        method=MagicMock(), message="Forbidden: bot was blocked by the user"
+    )
 
-    await TelegramNotifierAdapter(bot, AsyncMock(return_value=[1, 2]), forget_chat).notify("hi")
+    delivered = await TelegramNotifierAdapter(bot, AsyncMock(), forget_chat).notify_topic(
+        5, None, "offer"
+    )
 
-    forget_chat.assert_awaited_once_with(1)
-    assert bot.send_message.call_count == 2
+    assert delivered is None
+    forget_chat.assert_awaited_once_with(5)
+
+
+async def test_a_photo_to_a_chat_that_blocked_the_bot_forgets_the_chat() -> None:
+    bot, forget_chat = AsyncMock(), AsyncMock()
+    bot.send_photo.side_effect = TelegramForbiddenError(
+        method=MagicMock(), message="Forbidden: bot was blocked by the user"
+    )
+
+    delivered = await TelegramNotifierAdapter(bot, AsyncMock(), forget_chat).notify_topic_photo(
+        5, None, "https://x/p.jpg", "cap", []
+    )
+
+    assert delivered is None
+    forget_chat.assert_awaited_once_with(5)
+
+
+async def test_a_message_with_no_thread_goes_to_the_chat_itself() -> None:
+    bot = AsyncMock()
+
+    await TelegramNotifierAdapter(bot, AsyncMock(), AsyncMock()).notify_topic(5, None, "offer")
+
+    assert bot.send_message.call_args.kwargs["message_thread_id"] is None
 
 
 async def test_a_topic_photo_goes_with_its_caption_and_buttons_in_its_own_thread() -> None:

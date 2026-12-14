@@ -5,12 +5,11 @@ from decimal import Decimal
 from html import escape
 
 from src.use_cases.products import ProductContract, percent_off
-from src.use_cases.products.sync_products import PriceChange
 from src.use_cases.topics import TopicContract
 from src.use_cases.topics.report_topics import TopicReport
 
-# A message holds 4096 characters: 8 blocks with a name cut at 90 stay far under it.
-DROPS_SHOWN = 8
+# One offer message holds a name cut at 90 characters, far under Telegram's 4096 and the 1024 of a
+# photo caption.
 NAME_MAX = 90
 RECORD_LOW = " · 🔥 mínimo histórico"
 
@@ -45,14 +44,8 @@ def search_usage_text() -> str:
     return "Uso: /buscar <texto>, por ejemplo /buscar televisor"
 
 
-def products_text(products: Sequence[ProductContract]) -> str:
-    """Telegram HTML, like offers_text: a link in plain text would open a preview per product."""
-    if not products:
-        return "No encontré productos con ese nombre."
-    return "\n\n".join(
-        offer_block(p) if percent_off(p.list_price, p.price) >= 1 else plain_block(p)
-        for p in products
-    )
+def no_products_found_text() -> str:
+    return "No encontré productos con ese nombre."
 
 
 def topic_usage_text() -> str:
@@ -111,27 +104,42 @@ def offers_usage_text() -> str:
     return "Uso: /ofertas <categoría>, por ejemplo /ofertas bebidas"
 
 
-def offers_text(products: Sequence[ProductContract]) -> str:
-    """Telegram HTML: send it with ParseMode.HTML. The name comes from a store, so it is escaped."""
-    if not products:
-        return "No encontré ofertas en esa categoría."
-    return "\n\n".join(offer_block(p) for p in products)
+def no_offers_in_category_text() -> str:
+    return "No encontré ofertas en esa categoría."
 
 
-def offer_block(product: ProductContract) -> str:
-    """One offer as Telegram HTML: a block of the /ofertas text."""
-    percent = percent_off(product.list_price, product.price)
-    return block(product, f"<b>-{percent}%</b> ", product.list_price)
+def excel_prompt_text(category: str) -> str:
+    return f"Todas las ofertas de {category} en una hoja de Excel:"
 
 
-def photo_caption(product: ProductContract) -> str:
+def more_drops_text(count: int) -> str:
+    return f"y {count} bajadas más: /categorias"
+
+
+def offer_text(product: ProductContract, before: Decimal | None = None) -> str:
+    """One offer as Telegram HTML with its links, the message of a product with no photo. `before`
+    is the price shown struck, the regular one unless told. Under 1% off it shows no discount."""
+    lead, prices = pricing(product, before)
+    tag = RECORD_LOW if product.record_low else ""
+    link = f'<a href="{escape(product.url)}">{escape(product.store)}</a>'
+    cart = f' · <a href="{escape(product.cart_url)}">🛒 Agregar</a>' if product.cart_url else ""
+    return f"{lead}{escape(short_name(product.name))}\n{prices}{tag} · {link}{cart}"
+
+
+def photo_caption(product: ProductContract, before: Decimal | None = None) -> str:
     """The offer under its photo: no links, the buttons carry them."""
-    percent = percent_off(product.list_price, product.price)
-    return (
-        f"<b>-{percent}%</b> {escape(short_name(product.name))}\n"
-        f"S/ {product.price} <s>S/ {product.list_price}</s> · {escape(product.store)}"
-        f"{RECORD_LOW if product.record_low else ''}"
-    )
+    lead, prices = pricing(product, before)
+    tag = RECORD_LOW if product.record_low else ""
+    return f"{lead}{escape(short_name(product.name))}\n{prices} · {escape(product.store)}{tag}"
+
+
+def pricing(product: ProductContract, before: Decimal | None) -> tuple[str, str]:
+    """The percentage and the price line every offer message shares."""
+    was = product.list_price if before is None else before
+    percent = percent_off(was, product.price)
+    lead = f"<b>-{percent}%</b> " if percent >= 1 else ""
+    prices = f"S/ {product.price}" + (f" <s>S/ {was}</s>" if percent >= 1 else "")
+    return lead, prices
 
 
 def photo_buttons(product: ProductContract) -> list[tuple[str, str]]:
@@ -140,19 +148,6 @@ def photo_buttons(product: ProductContract) -> list[tuple[str, str]]:
     if product.cart_url:
         buttons.append(("🛒 Agregar", product.cart_url))
     return buttons
-
-
-def plain_block(product: ProductContract) -> str:
-    return block(product, "", None)
-
-
-def block(product: ProductContract, lead: str, before: Decimal | None) -> str:
-    link = f'<a href="{escape(product.url)}">{escape(product.store)}</a>'
-    prices = f"S/ {product.price}" + (f" <s>S/ {before}</s>" if before else "")
-    if product.record_low:
-        prices += RECORD_LOW
-    cart = f' · <a href="{escape(product.cart_url)}">🛒 Agregar</a>' if product.cart_url else ""
-    return f"{lead}{escape(short_name(product.name))}\n{prices} · {link}{cart}"
 
 
 def short_name(name: str) -> str:
@@ -175,24 +170,3 @@ def report_text(report: TopicReport) -> str:
 def ended_text(blocks: Sequence[tuple[str, bool]]) -> str:
     """A published message with the ended offers marked: (block, ended) in their order."""
     return "\n\n".join(f"❌ <b>Oferta terminada</b>\n{b}" if ended else b for b, ended in blocks)
-
-
-def price_drops_text(changes: Sequence[PriceChange]) -> str | None:
-    """One message for all the drops of a batch, the biggest first, or None when none dropped:
-    a message per product would flood the chat (Telegram answers 429 past about 1 per second)."""
-    drops = sorted(
-        # A cent less is noise: it would show as -0%.
-        (c for c in changes if percent_off(c.old_price, c.product.price) >= 1),
-        key=lambda c: (c.product.price - c.old_price) / c.old_price,
-    )
-    if not drops:
-        return None
-    text = "<b>Bajaron de precio</b>\n\n" + "\n\n".join(drop_block(c) for c in drops[:DROPS_SHOWN])
-    if len(drops) > DROPS_SHOWN:
-        text += f"\n\ny {len(drops) - DROPS_SHOWN} bajadas más: /categorias"
-    return text
-
-
-def drop_block(change: PriceChange) -> str:
-    percent = percent_off(change.old_price, change.product.price)
-    return block(change.product, f"<b>-{percent}%</b> ", change.old_price)

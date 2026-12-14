@@ -9,17 +9,17 @@ logger = logging.getLogger(__name__)
 class LogNotifierAdapter(Notifier):
     """Used when there is no TELEGRAM_BOT_TOKEN: the changes go to the worker's log."""
 
-    async def notify(self, text: str) -> None:
-        logger.info("%s", text)
+    async def subscribers(self) -> list[int]:
+        return [0]  # one stand-in chat, so a price drop is logged once
 
-    async def notify_topic(self, chat_id: int, thread_id: int, text: str) -> int | None:
+    async def notify_topic(self, chat_id: int, thread_id: int | None, text: str) -> int | None:
         logger.info("topic %s of chat %s: %s", thread_id, chat_id, text)
         return 0  # nothing was sent, so there is no real message id
 
     async def notify_topic_photo(
         self,
         chat_id: int,
-        thread_id: int,
+        thread_id: int | None,
         photo_url: str,
         caption: str,
         buttons: Sequence[tuple[str, str]],
