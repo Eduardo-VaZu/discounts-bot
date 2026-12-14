@@ -1,14 +1,29 @@
+import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable, Sequence
 
 from aiogram import Bot
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramAPIError, TelegramBadRequest, TelegramForbiddenError
+from aiogram.exceptions import (
+    TelegramAPIError,
+    TelegramBadRequest,
+    TelegramForbiddenError,
+    TelegramRetryAfter,
+)
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
 
 from src.notifications.notifier import Notifier
 
 logger = logging.getLogger(__name__)
+
+# Telegram answers 429 past about 20 messages a minute in a group and 1 a second in a private
+# chat. Spacing the sends below that keeps a burst of offers from being refused.
+GROUP_INTERVAL = 3.0
+PRIVATE_INTERVAL = 1.0
+# A flood ban longer than this is not worth waiting for: the offer stays unrecorded and the next
+# round selects it again.
+MAX_FLOOD_WAIT = 60
 
 
 class TelegramNotifierAdapter(Notifier):
@@ -17,10 +32,16 @@ class TelegramNotifierAdapter(Notifier):
         bot: Bot,
         list_chats: Callable[[], Awaitable[list[int]]],
         forget_chat: Callable[[int], Awaitable[None]],
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._bot = bot
         self._list_chats = list_chats
         self._forget_chat = forget_chat
+        self._clock = clock
+        self._sleep = sleep
+        # When each chat may get its next message.
+        self._free_at: dict[int, float] = {}
 
     async def notify(self, text: str) -> None:
         for chat_id in await self._list_chats():
@@ -53,14 +74,17 @@ class TelegramNotifierAdapter(Notifier):
     ) -> int | None:
         # A picture Telegram cannot fetch is a refusal like any other: the caller sends text.
         try:
-            sent = await self._bot.send_photo(
+            sent = await self._paced(
                 chat_id,
-                photo_url,
-                caption=caption,
-                message_thread_id=thread_id,
-                parse_mode=ParseMode.HTML,
-                reply_markup=InlineKeyboardMarkup(
-                    inline_keyboard=[[InlineKeyboardButton(text=t, url=u) for t, u in buttons]]
+                lambda: self._bot.send_photo(
+                    chat_id,
+                    photo_url,
+                    caption=caption,
+                    message_thread_id=thread_id,
+                    parse_mode=ParseMode.HTML,
+                    reply_markup=InlineKeyboardMarkup(
+                        inline_keyboard=[[InlineKeyboardButton(text=t, url=u) for t, u in buttons]]
+                    ),
                 ),
             )
         except TelegramAPIError:
@@ -69,7 +93,7 @@ class TelegramNotifierAdapter(Notifier):
         return sent.message_id
 
     async def edit_topic_message(self, chat_id: int, message_id: int, text: str) -> bool:
-        try:
+        async def edit() -> None:
             try:
                 await self._bot.edit_message_text(
                     chat_id=chat_id,
@@ -85,17 +109,46 @@ class TelegramNotifierAdapter(Notifier):
                 await self._bot.edit_message_caption(
                     chat_id=chat_id, message_id=message_id, caption=text, parse_mode=ParseMode.HTML
                 )
+
+        try:
+            await self._paced(chat_id, edit)  # one turn for the edit, even when it needs two calls
         except TelegramAPIError:
             logger.exception("could not edit message %s of chat %s", message_id, chat_id)
             return False
         return True
 
     async def _send(self, chat_id: int, text: str, thread_id: int | None = None) -> int:
-        sent = await self._bot.send_message(
+        sent = await self._paced(
             chat_id,
-            text,
-            message_thread_id=thread_id,
-            parse_mode=ParseMode.HTML,
-            link_preview_options=LinkPreviewOptions(is_disabled=True),
+            lambda: self._bot.send_message(
+                chat_id,
+                text,
+                message_thread_id=thread_id,
+                parse_mode=ParseMode.HTML,
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
+            ),
         )
         return sent.message_id
+
+    async def _paced[T](self, chat_id: int, call: Callable[[], Awaitable[T]]) -> T:
+        """Runs a call to Telegram no sooner than the chat's pace allows. If Telegram still says
+        to slow down, it waits what it asks and tries once more; a second refusal propagates."""
+        await self._wait_turn(chat_id)
+        try:
+            return await call()
+        except TelegramRetryAfter as error:
+            if error.retry_after > MAX_FLOOD_WAIT:
+                raise
+            logger.warning("chat %s is flooded, waiting %s s", chat_id, error.retry_after)
+            await self._sleep(error.retry_after)
+            await self._wait_turn(chat_id)
+            return await call()
+
+    async def _wait_turn(self, chat_id: int) -> None:
+        now = self._clock()
+        turn = max(now, self._free_at.get(chat_id, now))
+        interval = GROUP_INTERVAL if chat_id < 0 else PRIVATE_INTERVAL
+        # The turn is taken before waiting, so two sends at once never get the same one.
+        self._free_at[chat_id] = turn + interval
+        if turn > now:
+            await self._sleep(turn - now)
