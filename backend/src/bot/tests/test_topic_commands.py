@@ -1,10 +1,12 @@
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
 from aiogram.exceptions import TelegramBadRequest
 
+from src.bot.base_topics import BASE_TOPICS
 from src.bot.messages import (
     admins_only_text,
+    base_topics_text,
     not_a_forum_text,
     topic_failed_text,
     topic_not_found_text,
@@ -47,6 +49,7 @@ class Fixture:
         self.command.args = args
         self.create_topic, self.update_topic = AsyncMock(), AsyncMock()
         self.delete_topic, self.fill_topic = AsyncMock(), AsyncMock()
+        self.list_topics = AsyncMock(return_value=[])
         self.create_topic.return_value = saved()
         self.update_topic.return_value = saved()
         self.delete_topic.return_value = True
@@ -59,6 +62,7 @@ class Fixture:
             self.create_topic,
             self.update_topic,
             self.delete_topic,
+            self.list_topics,
             self.fill_topic,
         )
 
@@ -291,3 +295,73 @@ async def test_topics_lists_the_topics_of_the_chat() -> None:
 
     list_topics.assert_awaited_once_with(ListTopicsQuery(chat_id=CHAT))
     assert message.answer.call_args.args[0] == topics_text([saved()])
+
+
+async def test_base_makes_every_base_topic_with_its_rules() -> None:
+    f = Fixture("base")
+    f.bot.create_forum_topic.side_effect = [
+        MagicMock(message_thread_id=100 + n) for n in range(len(BASE_TOPICS))
+    ]
+
+    await f.run()
+
+    assert [c.kwargs["name"] for c in f.bot.create_forum_topic.await_args_list] == [
+        b.name for b in BASE_TOPICS
+    ]
+    assert f.create_topic.await_args_list == [
+        call(
+            CreateTopicCommand(
+                chat_id=CHAT,
+                thread_id=100 + n,
+                name=b.name,
+                min_percent=b.min_percent,
+                max_percent=b.max_percent,
+                categories=b.categories,
+            )
+        )
+        for n, b in enumerate(BASE_TOPICS)
+    ]
+    assert f.fill_topic.await_count == len(BASE_TOPICS)
+    assert f.answer == base_topics_text(created=len(BASE_TOPICS), existing=0)
+
+
+async def test_base_does_not_repeat_a_topic_the_group_already_has() -> None:
+    f = Fixture("base")
+    first = BASE_TOPICS[0]
+    f.list_topics.return_value = [saved().model_copy(update={"name": first.name})]
+
+    await f.run()
+
+    names = [c.kwargs["name"] for c in f.bot.create_forum_topic.await_args_list]
+    assert first.name not in names and len(names) == len(BASE_TOPICS) - 1
+    assert f.answer == base_topics_text(created=len(BASE_TOPICS) - 1, existing=1)
+
+
+async def test_base_run_twice_creates_nothing_the_second_time() -> None:
+    f = Fixture("base")
+    f.list_topics.return_value = [saved().model_copy(update={"name": b.name}) for b in BASE_TOPICS]
+
+    await f.run()
+
+    f.nothing_was_changed()
+    assert f.answer == base_topics_text(created=0, existing=len(BASE_TOPICS))
+
+
+async def test_base_takes_back_the_telegram_topic_when_its_rules_fail_to_save() -> None:
+    f = Fixture("base")
+    f.create_topic.side_effect = RuntimeError("database down")
+
+    with pytest.raises(RuntimeError):
+        await f.run()
+
+    f.bot.delete_forum_topic.assert_awaited_once_with(chat_id=CHAT, message_thread_id=45)
+
+
+async def test_base_is_for_administrators_only() -> None:
+    f = Fixture("base")
+    f.bot.get_chat_member.return_value.status = "member"
+
+    await f.run()
+
+    f.nothing_was_changed()
+    assert f.answer == admins_only_text()

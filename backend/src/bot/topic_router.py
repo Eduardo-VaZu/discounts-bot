@@ -3,6 +3,7 @@ telegram_router: it reads the message, makes the topic in Telegram, calls a use 
 with a text from messages.py."""
 
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 
 from aiogram import Bot, Router
 from aiogram.enums import ChatMemberStatus
@@ -11,8 +12,10 @@ from aiogram.filters import Command, CommandObject
 from aiogram.types import Message
 
 from src.bot.allowed_chat import allowed_chat
+from src.bot.base_topics import BASE_TOPICS
 from src.bot.messages import (
     admins_only_text,
+    base_topics_text,
     not_a_forum_text,
     topic_failed_text,
     topic_not_found_text,
@@ -47,6 +50,7 @@ async def topic(
     create_topic: CreateTopic,
     update_topic: UpdateTopic,
     delete_topic: DeleteTopic,
+    list_topics: ListTopics,
     fill_topic: FillTopic,
 ) -> None:
     if not message.chat.is_forum:
@@ -58,6 +62,8 @@ async def topic(
             await message.answer(admins_only_text())
             return
         match action.lower():
+            case "base":
+                await make_base(message, bot, create_topic, list_topics, fill_topic)
             case "crear":
                 await create(message, bot, text, create_topic, fill_topic)
             case "editar":
@@ -94,28 +100,71 @@ async def create(
     if spec is None:
         await message.answer(topic_usage_text())
         return
-    title = topic_title(spec)
-    # The topic first: its thread id is what the rules are saved under.
-    forum_topic = await bot.create_forum_topic(chat_id=message.chat.id, name=title)
-    try:
-        saved = await create_topic(
+    saved = await make_topic(
+        message.chat.id,
+        bot,
+        create_topic,
+        CreateTopicCommand(
+            chat_id=message.chat.id,
+            thread_id=0,
+            name=topic_title(spec),
+            min_percent=spec.min_percent,
+            max_percent=spec.max_percent,
+            categories=spec.categories,
+        ),
+    )
+    await message.answer(topic_saved_text(saved))
+    await fill_topic(message.chat.id, saved.thread_id)
+
+
+async def make_base(
+    message: Message,
+    bot: Bot,
+    create_topic: CreateTopic,
+    list_topics: ListTopics,
+    fill_topic: FillTopic,
+) -> None:
+    """The base topics this group does not have yet, by name: running it twice repeats nothing,
+    and a topic the administrator made or renamed by hand is never touched."""
+    chat_id = message.chat.id
+    have = {t.name for t in await list_topics(ListTopicsQuery(chat_id=chat_id))}
+    missing = [b for b in BASE_TOPICS if b.name not in have]
+    saved = [
+        await make_topic(
+            chat_id,
+            bot,
+            create_topic,
             CreateTopicCommand(
-                chat_id=message.chat.id,
-                thread_id=forum_topic.message_thread_id,
-                name=title,
-                min_percent=spec.min_percent,
-                max_percent=spec.max_percent,
-                categories=spec.categories,
-            )
+                chat_id=chat_id,
+                thread_id=0,
+                name=b.name,
+                min_percent=b.min_percent,
+                max_percent=b.max_percent,
+                categories=b.categories,
+            ),
         )
+        for b in missing
+    ]
+    await message.answer(
+        base_topics_text(created=len(saved), existing=len(BASE_TOPICS) - len(saved))
+    )
+    for topic_saved in saved:
+        await fill_topic(chat_id, topic_saved.thread_id)
+
+
+async def make_topic(
+    chat_id: int, bot: Bot, create_topic: CreateTopic, command: CreateTopicCommand
+) -> TopicContract:
+    """The topic in Telegram, then its rules saved under the thread id it got."""
+    forum_topic = await bot.create_forum_topic(chat_id=chat_id, name=command.name)
+    try:
+        return await create_topic(replace(command, thread_id=forum_topic.message_thread_id))
     except Exception:
         # Without its rules the topic is an empty page nobody lists: take it back out.
         await bot.delete_forum_topic(
-            chat_id=message.chat.id, message_thread_id=forum_topic.message_thread_id
+            chat_id=chat_id, message_thread_id=forum_topic.message_thread_id
         )
         raise
-    await message.answer(topic_saved_text(saved))
-    await fill_topic(message.chat.id, saved.thread_id)
 
 
 async def edit(

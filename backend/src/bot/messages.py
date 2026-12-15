@@ -50,6 +50,7 @@ def no_products_found_text() -> str:
 def topic_usage_text() -> str:
     return (
         "Temas de este grupo (solo administradores):\n"
+        "/tema base: crea los temas por rubro, una sola vez\n"
         "/tema crear 80-99 Tecno: tecnologia, computo\n"
         "/tema editar <hilo> 70-79 Tecno: tecnologia\n"
         "/tema pausar <hilo> · /tema reanudar <hilo>\n"
@@ -57,6 +58,13 @@ def topic_usage_text() -> str:
         "/temas: los temas y su <hilo>\n"
         "El primer número es el tramo de descuento; sin categorías, el tema toma todas."
     )
+
+
+def base_topics_text(created: int, existing: int) -> str:
+    if not created:
+        return "Los temas base ya estaban en este grupo."
+    done = "1 tema base creado" if created == 1 else f"{created} temas base creados"
+    return done + (f"; {existing} ya existían." if existing else ".")
 
 
 def not_a_forum_text() -> str:
