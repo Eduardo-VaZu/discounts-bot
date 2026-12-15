@@ -18,8 +18,9 @@ from src.notifications.notifier import Notifier
 logger = logging.getLogger(__name__)
 
 # Telegram answers 429 past about 20 messages a minute in a group and 1 a second in a private
-# chat. Spacing the sends below that keeps a burst of offers from being refused.
-GROUP_INTERVAL = 3.0
+# chat. Spacing the sends below that keeps a burst of offers from being refused; 3.5 s, not 3,
+# because 3 s is exactly 20 a minute and a flood answer still came back.
+GROUP_INTERVAL = 3.5
 PRIVATE_INTERVAL = 1.0
 # A flood ban longer than this is not worth waiting for: the offer stays unrecorded and the next
 # round selects it again.

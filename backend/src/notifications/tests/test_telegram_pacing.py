@@ -37,8 +37,8 @@ async def test_sends_to_one_group_are_spaced_to_the_groups_limit() -> None:
     for _ in range(3):
         await notifier.notify_topic(-100, 45, "offer")
 
-    # About 20 a minute: the first goes at once, each next one 3 seconds after the previous.
-    assert clock.waits == [3.0, 3.0]
+    # Under 20 a minute: the first goes at once, each next one 3.5 seconds after the previous.
+    assert clock.waits == [3.5, 3.5]
 
 
 async def test_a_private_chat_is_spaced_less_than_a_group() -> None:
@@ -79,7 +79,7 @@ async def test_edits_and_texts_share_the_pace_of_their_chat() -> None:
     await notifier.notify_topic(-100, 45, "offer")
     await notifier.edit_topic_message(-100, 7, "ended")
 
-    assert clock.waits == [3.0]
+    assert clock.waits == [3.5]
 
 
 async def test_a_flood_answer_waits_what_telegram_asks_and_sends_again() -> None:
@@ -121,8 +121,8 @@ async def test_the_wait_asked_by_a_flood_answer_also_holds_the_next_send() -> No
     await notifier.notify_topic(-100, 45, "offer")
     await notifier.notify_topic(-100, 45, "offer")
 
-    # Ten for the flood, then the group's 3 seconds before the second offer.
-    assert clock.waits == [10.0, 3.0]
+    # Ten for the flood, then the group's 3.5 seconds before the second offer.
+    assert clock.waits == [10.0, 3.5]
 
 
 async def test_an_edit_takes_one_turn_even_when_it_needs_two_calls() -> None:
@@ -136,4 +136,4 @@ async def test_an_edit_takes_one_turn_even_when_it_needs_two_calls() -> None:
     edited = await notifier.edit_topic_message(-100, 7, "ended")
 
     assert edited is True
-    assert clock.waits == [3.0]  # not 6: the caption fallback is part of the same edit
+    assert clock.waits == [3.5]  # not 7: the caption fallback is part of the same edit
