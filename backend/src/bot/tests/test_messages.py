@@ -21,29 +21,27 @@ TV = ProductContract(
 )
 
 
-def test_a_product_with_a_cart_link_offers_to_add_it() -> None:
+def test_a_product_with_a_cart_link_ends_its_line_with_the_cart_icon_as_a_link() -> None:
     cart = TV.model_copy(update={"cart_url": "https://example.com/cart?sku=1&qty=1"})
 
-    text = offer_text(cart)
-
-    assert text.endswith(
-        '<a href="https://example.com/1">🔗 Ver</a>'
-        ' · <a href="https://example.com/cart?sku=1&amp;qty=1">🛒 Agregar</a>'
+    assert offer_text(cart).endswith(
+        '<a href="https://example.com/1">TV 55</a>'
+        ' <a href="https://example.com/cart?sku=1&amp;qty=1">🛒</a>'
     )
 
 
-def test_a_product_without_a_cart_link_offers_nothing_to_add() -> None:
-    assert "Agregar" not in offer_text(TV)
+def test_a_product_without_a_cart_link_has_no_cart_icon() -> None:
+    assert "🛒" not in offer_text(TV)
 
 
 def test_the_offers_usage_names_the_command() -> None:
     assert "/ofertas <categoría>" in offers_usage_text()
 
 
-def test_a_record_low_says_so_after_the_store() -> None:
+def test_a_record_low_says_so_at_the_end_of_the_line() -> None:
     low = TV.model_copy(update={"record_low": True})
 
-    assert "S/ 90 <s>S/ 120</s> · tienda · 🔥 mínimo histórico\n" in offer_text(low)
+    assert offer_text(low).endswith("TV 55</a> · 🔥 mínimo histórico")
     assert "mínimo histórico" not in offer_text(TV)
 
 
@@ -51,34 +49,33 @@ def test_an_ended_offer_is_marked_in_place_and_the_others_stay_as_they_were() ->
     assert ended_text([("one", False), ("two", True)]) == "one\n\n❌ <b>Oferta terminada</b>\ntwo"
 
 
-def test_an_offer_text_has_the_prices_the_store_and_one_word_links_with_an_icon() -> None:
+def test_an_offer_is_the_store_on_top_then_the_price_the_discount_and_the_linked_name() -> None:
     assert offer_text(TV) == (
-        "<b>-25%</b> TV 55\nS/ 90 <s>S/ 120</s> · tienda\n"
-        '<a href="https://example.com/1">🔗 Ver</a>'
+        '🛍 <b>TIENDA</b>\nS/ 90 <s>S/ 120</s> ▼25% <a href="https://example.com/1">TV 55</a>'
     )
 
 
 def test_an_offer_text_can_strike_another_price_than_the_regular_one() -> None:
     # A price drop shows the price the product had before, not the regular one.
-    assert offer_text(TV, Decimal("100")).startswith("<b>-10%</b> TV 55\nS/ 90 <s>S/ 100</s>")
+    assert "S/ 90 <s>S/ 100</s> ▼10% " in offer_text(TV, Decimal("100"))
 
 
 def test_a_product_without_discount_shows_only_its_price() -> None:
     plain = TV.model_copy(update={"list_price": Decimal("90")})
 
-    assert offer_text(plain) == 'TV 55\nS/ 90 · tienda\n<a href="https://example.com/1">🔗 Ver</a>'
+    assert offer_text(plain) == ('🛍 <b>TIENDA</b>\nS/ 90 <a href="https://example.com/1">TV 55</a>')
 
 
 def test_under_one_percent_off_shows_no_discount() -> None:
     cents = TV.model_copy(update={"price": Decimal("2.19"), "list_price": Decimal("2.20")})
 
-    assert "-0%" not in offer_text(cents) and "<s>" not in offer_text(cents)
+    assert "▼" not in offer_text(cents) and "<s>" not in offer_text(cents)
 
 
-def test_the_store_shows_as_plain_text_and_is_escaped() -> None:
+def test_the_store_shows_in_capitals_on_top_and_is_escaped() -> None:
     odd = TV.model_copy(update={"store": "a<b>"})
 
-    assert "· a&lt;b&gt;\n" in offer_text(odd)
+    assert offer_text(odd).startswith("🛍 <b>A&lt;B&gt;</b>\n")
 
 
 def test_an_offer_text_escapes_the_html_of_the_name() -> None:

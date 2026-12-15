@@ -124,27 +124,19 @@ def more_drops_text(count: int) -> str:
 
 
 def offer_text(product: ProductContract, before: Decimal | None = None) -> str:
-    """One offer as Telegram HTML: the name, the prices with the store, and a last line of
-    one-word links with an icon. `before` is the price shown struck, the regular one unless told.
-    Under 1% off it shows no discount."""
-    lead, prices = pricing(product, before)
-    tag = RECORD_LOW if product.record_low else ""
-    links = [f'<a href="{escape(product.url)}">🔗 Ver</a>']
-    if product.cart_url:
-        links.append(f'<a href="{escape(product.cart_url)}">🛒 Agregar</a>')
-    return (
-        f"{lead}{escape(short_name(product.name))}\n"
-        f"{prices} · {escape(product.store)}{tag}\n" + " · ".join(links)
-    )
-
-
-def pricing(product: ProductContract, before: Decimal | None) -> tuple[str, str]:
-    """The percentage and the price line every offer message shares."""
+    """One offer as Telegram HTML, a block like the reference group's: the store on top, then the
+    price, the discount and the name as a link to the product, with the cart icon as a link when
+    there is one. `before` is the price shown struck, the regular one unless told. Under 1% off it
+    shows no discount."""
     was = product.list_price if before is None else before
     percent = percent_off(was, product.price)
-    lead = f"<b>-{percent}%</b> " if percent >= 1 else ""
-    prices = f"S/ {product.price}" + (f" <s>S/ {was}</s>" if percent >= 1 else "")
-    return lead, prices
+    price = f"S/ {product.price}"
+    if percent >= 1:
+        price += f" <s>S/ {was}</s> ▼{percent}%"
+    name = f'<a href="{escape(product.url)}">{escape(short_name(product.name))}</a>'
+    cart = f' <a href="{escape(product.cart_url)}">🛒</a>' if product.cart_url else ""
+    tag = RECORD_LOW if product.record_low else ""
+    return f"🛍 <b>{escape(product.store.upper())}</b>\n{price} {name}{cart}{tag}"
 
 
 def short_name(name: str) -> str:

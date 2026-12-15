@@ -35,8 +35,8 @@ An opportunity to capture, plus a pain. Today a topic gets up to 8 offers glued 
   - **success:** `/ofertas`, `/categorias` and `/buscar` answer with one text message per product, and a price drop reaches each subscriber the same way with the previous price struck. No command answers with several offers in one message.
 
 - **CAP-6**
-  - **intent:** No offer carries a photo, and its links are one word next to an icon, in the text of the message.
-  - **success:** For any product, the message `send_offer` sends is a text with no photo and no inline buttons, whose last line reads `🔗 Ver` linked to the product and, when the product has a cart link, `🛒 Agregar` linked to the cart. The store name shows as plain text beside the price. A product with an image and one without produce the same message shape.
+  - **intent:** No offer carries a photo, and every offer reads as one compact text block like the reference group's.
+  - **success:** For any product, the message `send_offer` sends is a text with no photo and no inline buttons: a first line `🛍` and the store in capitals, then a line with the price, the struck previous price and `▼N%` when the discount is 1% or more, the product name linked to the product and, when the product has a cart link, `🛒` linked to the cart. A product with an image and one without produce the same message shape.
 
 ## Constraints
 

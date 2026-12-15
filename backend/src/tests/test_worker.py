@@ -548,7 +548,7 @@ async def test_only_the_biggest_drops_of_a_batch_are_told_and_the_rest_counted(
 
     texts = [t for _, _, t in told_to_subscribers(notifier)]
     assert len(texts) == worker.DROPS_SHOWN + 1
-    assert texts[0].startswith("<b>-19%</b> p9")  # the biggest first
+    assert "▼19%" in texts[0] and "p9" in texts[0]  # the biggest first
     assert texts[-1] == more_drops_text(2)
 
 
