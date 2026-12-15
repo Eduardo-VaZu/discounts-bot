@@ -9,6 +9,7 @@ from src.bot.messages import (
     base_topics_text,
     not_a_forum_text,
     topic_failed_text,
+    topic_gone_text,
     topic_not_found_text,
     topic_saved_text,
     topic_usage_text,
@@ -274,6 +275,30 @@ async def test_delete_forgets_the_rules_and_removes_the_telegram_topic() -> None
 
     f.delete_topic.assert_awaited_once_with(DeleteTopicCommand(chat_id=CHAT, thread_id=45))
     f.bot.delete_forum_topic.assert_awaited_once_with(chat_id=CHAT, message_thread_id=45)
+
+
+async def test_deleting_a_topic_telegram_no_longer_has_is_not_a_permission_error() -> None:
+    f = Fixture("borrar 45")
+    f.bot.delete_forum_topic.side_effect = TelegramBadRequest(
+        method=MagicMock(), message="Bad Request: TOPIC_ID_INVALID"
+    )
+
+    await f.run()
+
+    # The rules are forgotten all the same, and the answer says what happened.
+    f.delete_topic.assert_awaited_once_with(DeleteTopicCommand(chat_id=CHAT, thread_id=45))
+    assert f.answer == topic_gone_text()
+
+
+async def test_another_telegram_refusal_when_deleting_still_names_the_permissions() -> None:
+    f = Fixture("borrar 45")
+    f.bot.delete_forum_topic.side_effect = TelegramBadRequest(
+        method=MagicMock(), message="Bad Request: not enough rights to delete the topic"
+    )
+
+    await f.run()
+
+    assert f.answer == topic_failed_text("Bad Request: not enough rights to delete the topic")
 
 
 async def test_deleting_an_unknown_topic_does_not_touch_telegram() -> None:

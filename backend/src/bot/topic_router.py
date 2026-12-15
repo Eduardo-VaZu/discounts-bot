@@ -18,6 +18,7 @@ from src.bot.messages import (
     base_topics_text,
     not_a_forum_text,
     topic_failed_text,
+    topic_gone_text,
     topic_not_found_text,
     topic_saved_text,
     topic_usage_text,
@@ -231,4 +232,11 @@ async def remove(message: Message, bot: Bot, text: str, delete_topic: DeleteTopi
     if not await delete_topic(DeleteTopicCommand(chat_id=message.chat.id, thread_id=int(thread))):
         await message.answer(topic_not_found_text())
         return
-    await bot.delete_forum_topic(chat_id=message.chat.id, message_thread_id=int(thread))
+    try:
+        await bot.delete_forum_topic(chat_id=message.chat.id, message_thread_id=int(thread))
+    except TelegramBadRequest as error:
+        # Someone deleted it by hand in Telegram: its rules are forgotten now, which is all that
+        # was left to do, and it is no matter of rights.
+        if "TOPIC_ID_INVALID" not in error.message:
+            raise
+        await message.answer(topic_gone_text())

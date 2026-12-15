@@ -75,6 +75,10 @@ def admins_only_text() -> str:
     return "Solo los administradores del grupo pueden gestionar los temas."
 
 
+def topic_gone_text() -> str:
+    return "Ese tema ya no existía en Telegram: lo quité de la lista."
+
+
 def topic_not_found_text() -> str:
     return "No encontré ese tema: mira su número con /temas."
 
