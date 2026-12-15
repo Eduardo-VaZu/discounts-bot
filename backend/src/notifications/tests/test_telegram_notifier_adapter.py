@@ -1,5 +1,7 @@
+import logging
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 
 from src.notifications.telegram_notifier_adapter import TelegramNotifierAdapter
@@ -108,6 +110,23 @@ async def test_a_photo_telegram_cannot_fetch_is_reported_as_not_delivered() -> N
     )
 
     assert delivered is None
+
+
+async def test_a_photo_telegram_cannot_fetch_is_a_one_line_warning_not_an_error(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    bot = AsyncMock()
+    bot.send_photo.side_effect = TelegramBadRequest(
+        method=MagicMock(), message="Bad Request: failed to get HTTP URL content"
+    )
+
+    with caplog.at_level(logging.WARNING):
+        await TelegramNotifierAdapter(bot, AsyncMock(), AsyncMock()).notify_topic_photo(
+            -100, 45, "https://x/bad", "cap", []
+        )
+
+    [record] = caplog.records
+    assert record.levelno == logging.WARNING and record.exc_info is None
 
 
 async def test_editing_a_text_message_rewrites_its_text() -> None:

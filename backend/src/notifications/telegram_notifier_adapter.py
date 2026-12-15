@@ -84,6 +84,11 @@ class TelegramNotifierAdapter(Notifier):
         except TelegramForbiddenError:
             await self._forget(chat_id)
             return None
+        except TelegramBadRequest as error:
+            # A picture Telegram cannot fetch is common and the caller falls back to the text:
+            # one line, no traceback.
+            logger.warning("photo not sent to chat %s: %s", chat_id, error.message)
+            return None
         except TelegramAPIError:
             logger.exception("could not send a photo to topic %s of chat %s", thread_id, chat_id)
             return None
