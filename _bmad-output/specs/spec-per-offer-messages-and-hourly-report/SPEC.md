@@ -15,8 +15,8 @@ An opportunity to capture, plus a pain. Today a topic gets up to 8 offers glued 
 ## Capabilities
 
 - **CAP-1**
-  - **intent:** A topic receives every offer it publishes as its own message, with the product image, instead of a grouped text.
-  - **success:** A batch of N selected offers produces N notifier sends, each recorded in `SentOffer` with its own `message_id`; no message holds more than one offer block. An offer with an image goes as a photo with the caption and its buttons. An offer with no image, or one whose photo Telegram refuses to fetch, goes as a text message with the same block and is still recorded.
+  - **intent:** A topic receives every offer it publishes as its own text message, instead of a grouped text.
+  - **success:** A batch of N selected offers produces N notifier sends, each recorded in `SentOffer` with its own `message_id`; no message holds more than one offer block.
 
 - **CAP-2**
   - **intent:** Publishing paces its sends per chat and honors Telegram's `retry_after`, so a burst never gets the bot throttled or silently drops offers.
@@ -32,13 +32,17 @@ An opportunity to capture, plus a pain. Today a topic gets up to 8 offers glued 
 
 - **CAP-5**
   - **intent:** Every offer the bot shows, in the commands and in the price drops to subscribers, looks like a topic offer.
-  - **success:** `/ofertas`, `/categorias` and `/buscar` answer with one message per product, a photo with caption and buttons or a text with links, and a price drop reaches each subscriber the same way with the previous price struck. No command answers with several offers in one message.
+  - **success:** `/ofertas`, `/categorias` and `/buscar` answer with one text message per product, and a price drop reaches each subscriber the same way with the previous price struck. No command answers with several offers in one message.
+
+- **CAP-6**
+  - **intent:** No offer carries a photo, and its links are one word next to an icon, in the text of the message.
+  - **success:** For any product, the message `send_offer` sends is a text with no photo and no inline buttons, whose last line reads `🔗 Ver` linked to the product and, when the product has a cart link, `🛒 Agregar` linked to the cart. The store name shows as plain text beside the price. A product with an image and one without produce the same message shape.
 
 ## Constraints
 
 - Pacing is per chat, not per topic: every topic of a group shares the group's limit.
 - An offer is recorded only after Telegram delivered its message, and an unrecorded offer is selected again next round.
-- Marking an ended offer (`❌`) keeps editing the published message, now one offer block per message.
+- Marking an ended offer (`❌`) keeps editing the published message, now one offer block per message. Messages already published as photos still exist, so the notifier keeps editing their caption.
 - Schema changes go through migrations. New columns are nullable or have a default, and a row without `sent_at` counts as older than any hour window.
 - Pacing waits must not stop bot polling.
 - `max_per_hour` is 20 per topic. Once a topic reaches it, better offers read later that hour wait for the next hour.
@@ -47,6 +51,7 @@ An opportunity to capture, plus a pain. Today a topic gets up to 8 offers glued 
 
 - `/alerta`, `/top` and the pinned legend (ideas 9, 10, 11) and the overlap of topic ranges: each gets its own spec.
 - Editing `max_per_hour` from `/tema editar`.
+- Showing the product image in any form, including a link preview.
 - A "siguiente" pagination button in `/ofertas`: one message per offer in topics removes the need there.
 - A report across groups or across the whole catalog.
 

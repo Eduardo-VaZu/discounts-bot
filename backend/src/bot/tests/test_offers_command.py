@@ -11,8 +11,6 @@ from src.bot.messages import (
     no_offers_in_category_text,
     no_offers_saved_text,
     offer_text,
-    photo_buttons,
-    photo_caption,
 )
 from src.bot.telegram_router import excel, offers
 from src.bot.tests.fake_notifier import FakeNotifier
@@ -56,20 +54,6 @@ async def test_every_offer_goes_as_its_own_message_and_the_excel_is_offered_afte
     )
 
 
-async def test_an_offer_with_a_picture_goes_as_a_photo_with_buttons() -> None:
-    message, command, search, notifier = command_in(), AsyncMock(), AsyncMock(), FakeNotifier()
-    command.args = "bebidas"
-    pictured = offer("A").model_copy(update={"image_url": "https://img/a.jpg"})
-    search.return_value = [pictured]
-
-    await offers(message, command, search, notifier)
-
-    assert notifier.photos == [
-        (55, None, "https://img/a.jpg", photo_caption(pictured), photo_buttons(pictured))
-    ]
-    assert notifier.texts == []
-
-
 async def test_in_a_topic_the_offers_answer_in_that_topic() -> None:
     message, command, search, notifier = (
         command_in(thread_id=9),
@@ -93,7 +77,7 @@ async def test_no_offers_says_so_and_sends_no_excel_button() -> None:
     await offers(message, command, search, notifier)
 
     message.answer.assert_awaited_once_with(no_offers_in_category_text())
-    assert notifier.texts == [] and notifier.photos == []
+    assert notifier.texts == []
 
 
 async def test_excel_sends_every_offer_as_a_workbook() -> None:

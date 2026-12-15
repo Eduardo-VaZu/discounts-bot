@@ -8,8 +8,7 @@ from src.use_cases.products import ProductContract, percent_off
 from src.use_cases.topics import TopicContract
 from src.use_cases.topics.report_topics import TopicReport
 
-# One offer message holds a name cut at 90 characters, far under Telegram's 4096 and the 1024 of a
-# photo caption.
+# One offer message holds a name cut at 90 characters, far under Telegram's 4096.
 NAME_MAX = 90
 RECORD_LOW = " · 🔥 mínimo histórico"
 
@@ -117,20 +116,18 @@ def more_drops_text(count: int) -> str:
 
 
 def offer_text(product: ProductContract, before: Decimal | None = None) -> str:
-    """One offer as Telegram HTML with its links, the message of a product with no photo. `before`
-    is the price shown struck, the regular one unless told. Under 1% off it shows no discount."""
+    """One offer as Telegram HTML: the name, the prices with the store, and a last line of
+    one-word links with an icon. `before` is the price shown struck, the regular one unless told.
+    Under 1% off it shows no discount."""
     lead, prices = pricing(product, before)
     tag = RECORD_LOW if product.record_low else ""
-    link = f'<a href="{escape(product.url)}">{escape(product.store)}</a>'
-    cart = f' · <a href="{escape(product.cart_url)}">🛒 Agregar</a>' if product.cart_url else ""
-    return f"{lead}{escape(short_name(product.name))}\n{prices}{tag} · {link}{cart}"
-
-
-def photo_caption(product: ProductContract, before: Decimal | None = None) -> str:
-    """The offer under its photo: no links, the buttons carry them."""
-    lead, prices = pricing(product, before)
-    tag = RECORD_LOW if product.record_low else ""
-    return f"{lead}{escape(short_name(product.name))}\n{prices} · {escape(product.store)}{tag}"
+    links = [f'<a href="{escape(product.url)}">🔗 Ver</a>']
+    if product.cart_url:
+        links.append(f'<a href="{escape(product.cart_url)}">🛒 Agregar</a>')
+    return (
+        f"{lead}{escape(short_name(product.name))}\n"
+        f"{prices} · {escape(product.store)}{tag}\n" + " · ".join(links)
+    )
 
 
 def pricing(product: ProductContract, before: Decimal | None) -> tuple[str, str]:
@@ -140,14 +137,6 @@ def pricing(product: ProductContract, before: Decimal | None) -> tuple[str, str]
     lead = f"<b>-{percent}%</b> " if percent >= 1 else ""
     prices = f"S/ {product.price}" + (f" <s>S/ {was}</s>" if percent >= 1 else "")
     return lead, prices
-
-
-def photo_buttons(product: ProductContract) -> list[tuple[str, str]]:
-    """(label, url) of the buttons under a photo."""
-    buttons = [("Ver producto", product.url)]
-    if product.cart_url:
-        buttons.append(("🛒 Agregar", product.cart_url))
-    return buttons
 
 
 def short_name(name: str) -> str:

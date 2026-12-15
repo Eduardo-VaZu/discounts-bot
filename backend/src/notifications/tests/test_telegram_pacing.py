@@ -72,14 +72,12 @@ async def test_two_chats_do_not_wait_for_each_other() -> None:
     assert clock.waits == []
 
 
-async def test_photos_and_texts_share_the_pace_of_their_chat() -> None:
+async def test_edits_and_texts_share_the_pace_of_their_chat() -> None:
     bot, clock = AsyncMock(), Clock()
     notifier = adapter(bot, clock)
 
     await notifier.notify_topic(-100, 45, "offer")
-    await notifier.notify_topic_photo(
-        -100, 45, "https://img/a.jpg", "caption", [("Ver", "https://u")]
-    )
+    await notifier.edit_topic_message(-100, 7, "ended")
 
     assert clock.waits == [3.0]
 

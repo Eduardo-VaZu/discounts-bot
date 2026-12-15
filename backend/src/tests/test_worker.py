@@ -16,8 +16,6 @@ from src.bot.messages import (
     ended_text,
     more_drops_text,
     offer_text,
-    photo_buttons,
-    photo_caption,
     report_text,
 )
 from src.bot.topic_router import router as topic_router
@@ -114,14 +112,12 @@ class FakeEnd:
 
 
 class RecordingNotifier(Notifier):
-    def __init__(self, delivers: bool = True, photos_delivered: bool = True) -> None:
+    def __init__(self, delivers: bool = True) -> None:
         self._delivers = delivers
-        self._photos_delivered = photos_delivered
         self._last_id = 700
         self.edits: list[tuple[int, int, str]] = []
         self.chats: list[int] = []
         self.topic_texts: list[tuple[int, int | None, str]] = []
-        self.topic_photos: list[tuple[int, int | None, str, str, Sequence[tuple[str, str]]]] = []
 
     async def subscribers(self) -> list[int]:
         return self.chats
@@ -129,17 +125,6 @@ class RecordingNotifier(Notifier):
     async def notify_topic(self, chat_id: int, thread_id: int | None, text: str) -> int | None:
         self.topic_texts.append((chat_id, thread_id, text))
         return self._next_id() if self._delivers else None
-
-    async def notify_topic_photo(
-        self,
-        chat_id: int,
-        thread_id: int | None,
-        photo_url: str,
-        caption: str,
-        buttons: Sequence[tuple[str, str]],
-    ) -> int | None:
-        self.topic_photos.append((chat_id, thread_id, photo_url, caption, buttons))
-        return self._next_id() if self._photos_delivered else None
 
     async def edit_topic_message(self, chat_id: int, message_id: int, text: str) -> bool:
         self.edits.append((chat_id, message_id, text))
@@ -287,7 +272,7 @@ def offers_of(*deals: tuple[ProductContract, OfferPrice]) -> TopicOffers:
     )
 
 
-async def test_every_offer_with_a_picture_goes_as_its_own_photo_with_buttons(
+async def test_every_offer_goes_as_its_own_text_even_with_a_picture(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     marked: list[MarkOffersPublishedCommand] = []
@@ -297,63 +282,24 @@ async def test_every_offer_with_a_picture_goes_as_its_own_photo_with_buttons(
 
     await worker.publish_topic_offers(notifier, (CHAT,), offers_of(first, second))
 
-    # A 20% offer gets its photo too: there is no minimum discount for it any more.
-    assert notifier.topic_photos == [
-        (CHAT, THREAD, "https://x/p.jpg", photo_caption(p), photo_buttons(p))
-        for p in (first[0], second[0])
-    ]
-    assert notifier.topic_texts == []
+    assert notifier.topic_texts == [(CHAT, THREAD, offer_text(p)) for p in (first[0], second[0])]
     assert [(p.sku, p.message_id, p.position) for p in marked[0].prices] == [
         ("1", 701, 0),
         ("2", 702, 0),
     ]
-    assert [p.block for p in marked[0].prices] == [
-        photo_caption(first[0]),
-        photo_caption(second[0]),
-    ]
+    assert [p.block for p in marked[0].prices] == [offer_text(first[0]), offer_text(second[0])]
 
 
-async def test_an_offer_with_no_picture_goes_as_its_own_text(
+async def test_an_offer_telegram_refuses_stays_unrecorded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     marked: list[MarkOffersPublishedCommand] = []
     round_with(monkeypatch, marked=marked)
-    plain = deal("1", 30, image=None)
-    notifier = RecordingNotifier()
-
-    await worker.publish_topic_offers(notifier, (CHAT,), offers_of(plain))
-
-    assert notifier.topic_photos == []
-    assert notifier.topic_texts == [(CHAT, THREAD, offer_text(plain[0]))]
-    assert marked[0].prices[0].block == offer_text(plain[0])
-
-
-async def test_a_photo_telegram_refuses_falls_back_to_the_text(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    marked: list[MarkOffersPublishedCommand] = []
-    round_with(monkeypatch, marked=marked)
-    offer = deal("1", 30)
-    notifier = RecordingNotifier(photos_delivered=False)
-
-    await worker.publish_topic_offers(notifier, (CHAT,), offers_of(offer))
-
-    assert notifier.topic_texts == [(CHAT, THREAD, offer_text(offer[0]))]
-    [price] = marked[0].prices
-    assert (price.sku, price.message_id, price.block) == ("1", 701, offer_text(offer[0]))
-
-
-async def test_an_offer_whose_photo_and_text_are_both_refused_stays_unrecorded(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    marked: list[MarkOffersPublishedCommand] = []
-    round_with(monkeypatch, marked=marked)
-    notifier = RecordingNotifier(delivers=False, photos_delivered=False)
+    notifier = RecordingNotifier(delivers=False)
 
     await worker.publish_topic_offers(notifier, (CHAT,), offers_of(deal("1", 30)))
 
-    assert len(notifier.topic_photos) == 1
-    assert len(notifier.topic_texts) == 1  # the text was tried after the photo
+    assert len(notifier.topic_texts) == 1
     assert marked == []
 
 
@@ -367,8 +313,7 @@ async def test_a_batch_is_one_message_per_offer_and_each_one_is_recorded(
 
     await worker.publish_topic_offers(notifier, (CHAT,), offers_of(*deals))
 
-    assert len(notifier.topic_photos) == 3
-    assert [t for _, _, t in notifier.topic_texts] == [offer_text(deals[n][0]) for n in (1, 3)]
+    assert [t for _, _, t in notifier.topic_texts] == [offer_text(d[0]) for d in deals]
     # No message holds two offers: every recorded offer has a message of its own.
     recorded = [p.message_id for p in marked[0].prices]
     assert len(recorded) == len(set(recorded)) == 5
@@ -592,24 +537,6 @@ async def test_each_price_drop_goes_as_its_own_message_to_each_subscriber(
     )
 
 
-async def test_a_price_drop_with_a_picture_goes_as_a_photo_with_the_old_price_struck(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    pictured = DROP.model_copy(
-        update={"product": CONTRACT.model_copy(update={"image_url": "https://x/p.jpg"})}
-    )
-    round_with(monkeypatch, changes=[pictured])
-    notifier = RecordingNotifier()
-    notifier.chats = [42]
-
-    await worker.scrape_round(notifier, ())
-
-    [(chat, thread, url, caption, buttons)] = notifier.topic_photos
-    assert (chat, thread, url) == (42, None, "https://x/p.jpg")
-    assert caption == photo_caption(pictured.product, Decimal(20))
-    assert buttons == photo_buttons(pictured.product)
-
-
 async def test_only_the_biggest_drops_of_a_batch_are_told_and_the_rest_counted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -644,4 +571,4 @@ async def test_a_rise_is_not_told_as_a_drop(monkeypatch: pytest.MonkeyPatch) -> 
 
     await worker.scrape_round(notifier, ())
 
-    assert told_to_subscribers(notifier) == [] and notifier.topic_photos == []
+    assert told_to_subscribers(notifier) == []

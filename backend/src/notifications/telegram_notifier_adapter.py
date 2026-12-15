@@ -1,7 +1,7 @@
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable
 
 from aiogram import Bot
 from aiogram.enums import ParseMode
@@ -11,7 +11,7 @@ from aiogram.exceptions import (
     TelegramForbiddenError,
     TelegramRetryAfter,
 )
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, LinkPreviewOptions
+from aiogram.types import LinkPreviewOptions
 
 from src.notifications.notifier import Notifier
 
@@ -57,42 +57,6 @@ class TelegramNotifierAdapter(Notifier):
         except TelegramAPIError:
             logger.exception("could not publish in topic %s of chat %s", thread_id, chat_id)
             return None
-
-    async def notify_topic_photo(
-        self,
-        chat_id: int,
-        thread_id: int | None,
-        photo_url: str,
-        caption: str,
-        buttons: Sequence[tuple[str, str]],
-    ) -> int | None:
-        # A picture Telegram cannot fetch is a refusal like any other: the caller sends text.
-        try:
-            sent = await self._paced(
-                chat_id,
-                lambda: self._bot.send_photo(
-                    chat_id,
-                    photo_url,
-                    caption=caption,
-                    message_thread_id=thread_id,
-                    parse_mode=ParseMode.HTML,
-                    reply_markup=InlineKeyboardMarkup(
-                        inline_keyboard=[[InlineKeyboardButton(text=t, url=u) for t, u in buttons]]
-                    ),
-                ),
-            )
-        except TelegramForbiddenError:
-            await self._forget(chat_id)
-            return None
-        except TelegramBadRequest as error:
-            # A picture Telegram cannot fetch is common and the caller falls back to the text:
-            # one line, no traceback.
-            logger.warning("photo not sent to chat %s: %s", chat_id, error.message)
-            return None
-        except TelegramAPIError:
-            logger.exception("could not send a photo to topic %s of chat %s", thread_id, chat_id)
-            return None
-        return sent.message_id
 
     async def edit_topic_message(self, chat_id: int, message_id: int, text: str) -> bool:
         async def edit() -> None:
