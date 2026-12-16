@@ -9,6 +9,8 @@ STORES: list[StoreScraper] = [
         "plazavea",
         "https://www.plazavea.com.pe",
         internal_departments=frozenset({"O", "M", "FLUJO COMPRA - NO INACTIVAR"}),
+        # ~730k items and rounds of 5 hours with a full walk: read only the best discounts.
+        pages_per_department=5,
     ),
     # Its catalog is ~370k items and its pages take ~2 s: read only the best discounts.
     VtexScraper("oechsle", "https://www.oechsle.pe", pages_per_department=5),

@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from datetime import timedelta
 
 from sqlalchemy import ColumnElement, or_
 from sqlmodel import col, func, select
@@ -6,7 +7,16 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.persistency.models import Product
 from src.persistency.repositories.base_repository_adapter import BaseRepositoryAdapter
+from src.persistency.repositories.clock import since
 from src.persistency.repositories.product.product_repository import ProductRepository
+
+# A product no round has read for this long may show a price that is no longer true, so no query
+# that offers products returns it; a round that reads it again brings it back.
+FRESH_FOR = timedelta(days=7)
+
+
+def fresh() -> ColumnElement[bool]:
+    return col(Product.updated_at) >= since(FRESH_FOR)
 
 
 class ProductRepositoryAdapter(BaseRepositoryAdapter[Product], ProductRepository):
@@ -20,7 +30,7 @@ class ProductRepositoryAdapter(BaseRepositoryAdapter[Product], ProductRepository
     async def search(self, text: str, limit: int) -> list[Product]:
         statement = (
             select(Product)
-            .where(col(Product.name).icontains(text))
+            .where(col(Product.name).icontains(text), fresh())
             .order_by(col(Product.price))
             .limit(limit)
         )
@@ -33,6 +43,7 @@ class ProductRepositoryAdapter(BaseRepositoryAdapter[Product], ProductRepository
             .where(
                 col(Product.category).icontains(category),
                 col(Product.list_price) > col(Product.price),
+                fresh(),
             )
             .order_by(percentage_off.desc())
             .limit(limit)
@@ -46,6 +57,7 @@ class ProductRepositoryAdapter(BaseRepositoryAdapter[Product], ProductRepository
         conditions: list[ColumnElement[bool]] = [
             col(Product.category) != "",
             col(Product.list_price) > col(Product.price),
+            fresh(),
             percentage >= min_percent - 1,
             percentage <= max_percent + 1,
         ]
@@ -60,7 +72,11 @@ class ProductRepositoryAdapter(BaseRepositoryAdapter[Product], ProductRepository
         department = func.split_part(col(Product.category), "/", 1)
         statement = (
             select(department, func.count())
-            .where(col(Product.list_price) > col(Product.price), col(Product.category) != "")
+            .where(
+                col(Product.list_price) > col(Product.price),
+                col(Product.category) != "",
+                fresh(),
+            )
             .group_by(department)
             .order_by(department)
         )
