@@ -1,16 +1,17 @@
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timedelta
+from datetime import timedelta
 from decimal import Decimal
 from itertools import batched
 from uuid import UUID, uuid4
 
-from sqlalchemy import ColumnElement, DateTime, func, update
+from sqlalchemy import func, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.persistency.models import SentOffer
 from src.persistency.repositories.base_repository_adapter import BaseRepositoryAdapter
+from src.persistency.repositories.clock import since
 from src.persistency.repositories.sent_offer.sent_offer_repository import (
     SentOfferRepository,
     SentRecord,
@@ -18,12 +19,6 @@ from src.persistency.repositories.sent_offer.sent_offer_repository import (
 
 # Skus per query: far under the driver's limit of bound parameters.
 LOOKUP_CHUNK = 1000
-
-
-def since(window: timedelta) -> ColumnElement[datetime]:
-    """The time `window` ago by the database clock, the same one that stamped sent_at, so no
-    clock of this process is involved."""
-    return func.clock_timestamp(type_=DateTime(timezone=True)) - window
 
 
 class SentOfferRepositoryAdapter(BaseRepositoryAdapter[SentOffer], SentOfferRepository):
@@ -102,6 +97,21 @@ class SentOfferRepositoryAdapter(BaseRepositoryAdapter[SentOffer], SentOfferRepo
                 o for o in (await self._session.exec(statement)).all() if o.price < prices[o.sku]
             ]
         return found
+
+    async def find_open_skus(self, window: timedelta) -> dict[str, list[str]]:
+        statement = (
+            select(SentOffer.store, SentOffer.sku)
+            .where(
+                col(SentOffer.ended).is_(False),
+                col(SentOffer.message_id).is_not(None),
+                col(SentOffer.sent_at) >= since(window),
+            )
+            .distinct()
+        )
+        skus: dict[str, list[str]] = {}
+        for store, sku in (await self._session.exec(statement)).all():
+            skus.setdefault(store, []).append(sku)
+        return skus
 
     async def mark_ended(self, ids: Sequence[UUID]) -> None:
         if ids:

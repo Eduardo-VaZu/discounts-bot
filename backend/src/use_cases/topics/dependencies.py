@@ -7,6 +7,7 @@ from src.use_cases.topics.backfill_topic import BackfillTopicHandler
 from src.use_cases.topics.create_topic import CreateTopicHandler
 from src.use_cases.topics.delete_topic import DeleteTopicHandler
 from src.use_cases.topics.end_offers import EndOffersHandler
+from src.use_cases.topics.list_open_offers import ListOpenOffersHandler
 from src.use_cases.topics.list_topics import ListTopicsHandler
 from src.use_cases.topics.mark_offers_published import MarkOffersPublishedHandler
 from src.use_cases.topics.report_topics import ReportTopicsHandler
@@ -48,3 +49,7 @@ def end_offers_handler(session: AsyncSession) -> EndOffersHandler:
 
 def report_topics_handler(session: AsyncSession) -> ReportTopicsHandler:
     return ReportTopicsHandler(unit_of_work(session))
+
+
+def list_open_offers_handler(session: AsyncSession) -> ListOpenOffersHandler:
+    return ListOpenOffersHandler(unit_of_work(session))

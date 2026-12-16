@@ -20,7 +20,7 @@ from src.config import get_engine, get_settings
 from src.notifications import Notifier
 from src.notifications.log_notifier_adapter import LogNotifierAdapter
 from src.notifications.telegram_notifier_adapter import TelegramNotifierAdapter
-from src.scraping import new_http_client, scrape_all
+from src.scraping import new_http_client, scrape_all, scrape_products_all
 from src.scraping.stores import STORES
 from src.use_cases.products import CategoryContract, ProductContract
 from src.use_cases.products.dependencies import (
@@ -32,7 +32,7 @@ from src.use_cases.products.dependencies import (
 from src.use_cases.products.list_categories import ListCategoriesQuery
 from src.use_cases.products.search_discounted_products import SearchDiscountedProductsQuery
 from src.use_cases.products.search_products import SearchProductsQuery
-from src.use_cases.products.sync_products import PriceChange, SyncProductsCommand
+from src.use_cases.products.sync_products import PriceChange, ScrapedProduct, SyncProductsCommand
 from src.use_cases.subscribers.dependencies import (
     list_subscribers_handler,
     subscribe_chat_handler,
@@ -50,6 +50,7 @@ from src.use_cases.topics.dependencies import (
     create_topic_handler,
     delete_topic_handler,
     end_offers_handler,
+    list_open_offers_handler,
     list_topics_handler,
     mark_offers_published_handler,
     report_topics_handler,
@@ -57,6 +58,7 @@ from src.use_cases.topics.dependencies import (
     update_topic_handler,
 )
 from src.use_cases.topics.end_offers import EndOffersCommand
+from src.use_cases.topics.list_open_offers import ListOpenOffersQuery
 from src.use_cases.topics.list_topics import ListTopicsQuery
 from src.use_cases.topics.mark_offers_published import MarkOffersPublishedCommand
 from src.use_cases.topics.report_topics import ReportTopicsQuery
@@ -142,34 +144,52 @@ async def end_offers(notifier: Notifier, allowed: Sequence[int], command: EndOff
         await notifier.edit_topic_message(message.chat_id, message.message_id, text)
 
 
+async def process_batch(
+    notifier: Notifier, allowed: Sequence[int], products: Sequence[ScrapedProduct]
+) -> None:
+    """What a round does with each batch it reads, a walked one or a re-read one: it is saved,
+    its price drops and its offers go out, and a price that went back up ends offers."""
+    async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+        changes = await sync_products_handler(session).handle(SyncProductsCommand(products))
+    # It goes before the topics: the price change is saved and never detected again.
+    await tell_drops(notifier, changes)
+    async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+        topic_offers = await select_topic_offers_handler(session).handle(
+            SelectTopicOffersCommand(
+                products,
+                record_lows=frozenset((c.product.store, c.sku) for c in changes if c.record_low),
+            )
+        )
+    # One message per topic and batch too.
+    for batch in topic_offers:
+        await publish_topic_offers(notifier, allowed, batch)
+    # A price that went back up ends the offers published at the lower one.
+    rises = {
+        (c.product.store, c.sku): c.product.price for c in changes if c.product.price > c.old_price
+    }
+    if rises:
+        await end_offers(notifier, allowed, EndOffersCommand(prices=rises))
+
+
 async def scrape_round(notifier: Notifier, allowed: Sequence[int]) -> None:
     async with new_http_client() as http:
+        read: set[tuple[str, str]] = set()
         # Each batch is saved as it comes: the bot sees a department as soon as it is read.
         async for products in scrape_all(STORES, http):
-            async with AsyncSession(get_engine(), expire_on_commit=False) as session:
-                changes = await sync_products_handler(session).handle(SyncProductsCommand(products))
-            # It goes before the topics: the price change is saved and never detected again.
-            await tell_drops(notifier, changes)
-            async with AsyncSession(get_engine(), expire_on_commit=False) as session:
-                topic_offers = await select_topic_offers_handler(session).handle(
-                    SelectTopicOffersCommand(
-                        products,
-                        record_lows=frozenset(
-                            (c.product.store, c.sku) for c in changes if c.record_low
-                        ),
-                    )
-                )
-            # One message per topic and batch too.
-            for batch in topic_offers:
-                await publish_topic_offers(notifier, allowed, batch)
-            # A price that went back up ends the offers published at the lower one.
-            rises = {
-                (c.product.store, c.sku): c.product.price
-                for c in changes
-                if c.product.price > c.old_price
-            }
-            if rises:
-                await end_offers(notifier, allowed, EndOffersCommand(prices=rises))
+            read.update((p.store, p.sku) for p in products)
+            await process_batch(notifier, allowed, products)
+        # A store that reads only the top of each department never meets again a product that
+        # left it, so the open offers the walk did not read are asked for one by one.
+        async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+            open_offers = await list_open_offers_handler(session).handle(ListOpenOffersQuery())
+        unread = {
+            store: [sku for sku in skus if (store, sku) not in read]
+            for store, skus in open_offers.items()
+        }
+        unread = {store: skus for store, skus in unread.items() if skus}
+        if unread:
+            async for products in scrape_products_all(STORES, http, unread):
+                await process_batch(notifier, allowed, products)
 
 
 async def publish_reports(notifier: Notifier, allowed: Sequence[int]) -> None:

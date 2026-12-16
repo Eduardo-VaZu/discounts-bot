@@ -24,6 +24,7 @@ from src.use_cases.products import ProductContract
 from src.use_cases.products.sync_products import PriceChange, ScrapedProduct, SyncProductsCommand
 from src.use_cases.topics.backfill_topic import BackfillTopicCommand
 from src.use_cases.topics.end_offers import EndedBlock, EndedMessage, EndOffersCommand
+from src.use_cases.topics.list_open_offers import ListOpenOffersQuery
 from src.use_cases.topics.mark_offers_published import MarkOffersPublishedCommand
 from src.use_cases.topics.report_topics import ReportTopicsQuery, TopicReport
 from src.use_cases.topics.select_topic_offers import (
@@ -111,6 +112,14 @@ class FakeEnd:
         return self._ended
 
 
+class FakeOpenOffers:
+    def __init__(self, skus_by_store: dict[str, list[str]]) -> None:
+        self._skus_by_store = skus_by_store
+
+    async def handle(self, _query: ListOpenOffersQuery) -> dict[str, list[str]]:
+        return self._skus_by_store
+
+
 class RecordingNotifier(Notifier):
     def __init__(self, delivers: bool = True) -> None:
         self._delivers = delivers
@@ -150,11 +159,29 @@ def round_with(
     changes: list[PriceChange] | None = None,
     ended: list[EndedMessage] | None = None,
     asked: list[EndOffersCommand] | None = None,
+    open_offers: dict[str, list[str]] | None = None,
+    reread: list[ScrapedProduct] | None = None,
+    reread_asked: list[dict[str, list[str]]] | None = None,
 ) -> None:
     monkeypatch.setattr(worker, "new_http_client", FakeResource)
     monkeypatch.setattr(worker, "AsyncSession", FakeResource)
     monkeypatch.setattr(worker, "get_engine", lambda: None)
     monkeypatch.setattr(worker, "scrape_all", one_batch)
+
+    async def reread_products(
+        _stores: object, _http: object, skus_by_store: dict[str, list[str]]
+    ) -> AsyncIterator[list[ScrapedProduct]]:
+        if reread_asked is not None:
+            reread_asked.append(skus_by_store)
+        if reread:
+            yield reread
+
+    monkeypatch.setattr(worker, "scrape_products_all", reread_products)
+
+    def open_step(_session: object) -> FakeOpenOffers:
+        return FakeOpenOffers(open_offers or {})
+
+    monkeypatch.setattr(worker, "list_open_offers_handler", open_step)
 
     def sync_step(_session: object) -> FakeSync:
         return FakeSync([DROP] if changes is None else changes)
@@ -576,3 +603,58 @@ async def test_a_rise_is_not_told_as_a_drop(monkeypatch: pytest.MonkeyPatch) -> 
     await worker.scrape_round(notifier, ())
 
     assert told_to_subscribers(notifier) == []
+
+
+async def test_open_offers_the_walk_did_not_read_are_read_again_at_the_end_of_the_round(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    skus_asked: list[dict[str, list[str]]] = []
+    # The walk reads plazavea "1"; the open offers are "1" and "9" of plazavea and "5" of oechsle.
+    round_with(
+        monkeypatch,
+        open_offers={"plazavea": ["1", "9"], "oechsle": ["5"]},
+        reread_asked=skus_asked,
+    )
+
+    await worker.scrape_round(RecordingNotifier(), (CHAT,))
+
+    assert skus_asked == [{"plazavea": ["9"], "oechsle": ["5"]}]
+
+
+async def test_no_open_offer_left_to_read_asks_for_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    skus_asked: list[dict[str, list[str]]] = []
+    round_with(monkeypatch, open_offers={"plazavea": ["1"]}, reread_asked=skus_asked)
+
+    await worker.scrape_round(RecordingNotifier(), (CHAT,))
+
+    assert skus_asked == []
+
+
+async def test_an_offer_whose_product_went_back_up_on_the_reread_is_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    message = EndedMessage(chat_id=CHAT, message_id=555, blocks=[EndedBlock(text="a", ended=True)])
+    asked: list[EndOffersCommand] = []
+    nine = SCRAPED.model_copy(update={"sku": "9", "price": Decimal(40)})
+    up = PriceChange(
+        product=CONTRACT.model_copy(update={"price": Decimal(40)}),
+        old_price=Decimal(10),
+        sku="9",
+    )
+    round_with(
+        monkeypatch,
+        changes=[up],
+        ended=[message],
+        asked=asked,
+        open_offers={"plazavea": ["9"]},
+        reread=[nine],
+    )
+    notifier = RecordingNotifier()
+
+    await worker.scrape_round(notifier, (CHAT,))
+
+    # One ending for the walk's batch and one for the re-read batch, each with its own rise.
+    assert asked == [EndOffersCommand(prices={("plazavea", "9"): Decimal(40)})] * 2
+    assert notifier.edits[0] == (CHAT, 555, ended_text([("a", True)]))
