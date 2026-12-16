@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-descuentos: separate projects in one repo, each with its own manifest and lockfile, run with
+discounts-bot: separate projects in one repo, each with its own manifest and lockfile, run with
 Docker Compose through `make`. No domain yet: add it following the skills.
 
 - `backend/`: FastAPI plus a scraping worker with a Telegram bot (httpx, selectolax, Playwright, aiogram), with uv

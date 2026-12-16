@@ -1,6 +1,24 @@
-# descuentos
+# discounts-bot
 
-- `backend/`: FastAPI plus a scraping worker with a Telegram bot (httpx, selectolax, Playwright, aiogram), with uv
+A Telegram bot that tells you when prices drop. A worker scrapes the stores on a schedule, saves
+the last price of every product and posts the discounts and the price drops in a chat or in the
+topics of a forum group.
+
+- Stores: Plaza Vea, read through the JSON API of VTEX, the platform it runs on (no HTML, no browser).
+- Each offer links to the product and to a "🛒 Agregar" link that puts it in the buyer's cart.
+- `backend/`: one worker process in Python with uv (httpx, selectolax, Playwright, aiogram, SQLModel, Alembic) and PostgreSQL.
+
+## What the bot does
+
+| Command | What it does |
+|---|---|
+| `/categorias` | Pick a category and see its offers |
+| `/ofertas <category>` | Offers of a category, for example `/ofertas bebidas` |
+| `/excel` | The offers in an Excel sheet |
+| `/buscar <text>` | Search a product, for example `/buscar televisor` |
+| `/tiendas` | The stores it checks |
+| `/temas`, `/tema` | The topics of a forum group and their rules (admins manage them) |
+| `/start`, `/stop` | Start or stop the price-drop alerts |
 
 ## Start
 
@@ -8,14 +26,16 @@ The host needs only **Docker** (Docker Desktop on Windows and macOS) and **make*
 (Windows: `winget install ezwinports.make`). Every command runs in a container.
 
 ```bash
-make up        # database, pgAdmin, migrations, the browser and the worker
+cp .env.example .env   # first time only, then fill in the values
+make up                # database, pgAdmin, migrations, the browser and the worker
 ```
 
 - pgAdmin: http://localhost:<PGADMIN_PORT> (5050 by default). Log in with `PGADMIN_EMAIL` and
   `PGADMIN_PASSWORD`; the database is already listed, and asks once for `DB_PASSWORD`.
 
-Ports and credentials live in the root `.env` (copy `.env.example` on a fresh clone). After
-changing it, run `make up` again: a running container keeps the values it started with.
+Ports and credentials live in the root `.env`. After changing it, run `make up` again: a running
+container keeps the values it started with. The worker does not reload on a code change:
+run `docker compose restart worker`.
 
 ## Commands
 
@@ -35,4 +55,13 @@ make clean                                     # stop and delete the database vo
 Editor autocompletion needs the dependencies on the host too: each folder's README says how to
 install them there. That copy is for the editor only; the app and the checks use the images.
 
-No infrastructure yet: `/project` adds it with `--terraform` on a new project.
+## Adding a store
+
+A store is a `StoreScraper` in `backend/src/scraping/stores/`, listed in `STORES`. It returns
+`ScrapedProduct`s and never touches the database or the bot. Stores on VTEX share the same API,
+so one scraper class can serve several of them. Scrape politely: one store at a time, through
+the shared HTTP client.
+
+## Docs for contributors
+
+`CLAUDE.md` and the skills in `.claude/skills/` say where each file goes and how a change is made.
