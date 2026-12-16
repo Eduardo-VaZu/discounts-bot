@@ -35,8 +35,8 @@ An opportunity to capture, plus a pain. Today a topic gets up to 8 offers glued 
   - **success:** `/ofertas`, `/categorias` and `/buscar` answer with one text message per product, and a price drop reaches each subscriber the same way with the previous price struck. No command answers with several offers in one message.
 
 - **CAP-6**
-  - **intent:** No offer carries a photo, and every offer reads as one compact text block like the reference group's.
-  - **success:** For any product, the message `send_offer` sends is a text with no photo and no inline buttons: a first line `🛍` and the store in capitals, then a line with the price, the struck previous price and `▼N%` when the discount is 1% or more, the product name linked to the product and, when the product has a cart link, `🛒` linked to the cart. A product with an image and one without produce the same message shape.
+  - **intent:** No offer is sent as a photo message: every offer is one compact text block like the reference group's, with the product image as its preview.
+  - **success:** For any product, the message `send_offer` sends is a text with no photo and no inline buttons: a first line `🛍` and the store in capitals, then a line with the price, the struck previous price and `▼N%` when the discount is 1% or more, the product name linked to the product and, when the product has a cart link, `🛒` linked to the cart. When the product has an image, the message asks Telegram to preview that image, small, with the text; when Telegram cannot fetch it, or the product has none, the text still goes out alone. Ended-offer edits drop the preview.
 
 ## Constraints
 
@@ -51,7 +51,7 @@ An opportunity to capture, plus a pain. Today a topic gets up to 8 offers glued 
 
 - `/alerta`, `/top` and the pinned legend (ideas 9, 10, 11) and the overlap of topic ranges: each gets its own spec.
 - Editing `max_per_hour` from `/tema editar`.
-- Showing the product image in any form, including a link preview.
+- A photo message, its caption or its buttons: the image is only a preview.
 - A "siguiente" pagination button in `/ofertas`: one message per offer in topics removes the need there.
 - A report across groups or across the whole catalog.
 

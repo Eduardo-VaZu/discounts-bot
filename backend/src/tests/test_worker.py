@@ -118,12 +118,16 @@ class RecordingNotifier(Notifier):
         self.edits: list[tuple[int, int, str]] = []
         self.chats: list[int] = []
         self.topic_texts: list[tuple[int, int | None, str]] = []
+        self.topic_images: list[str | None] = []
 
     async def subscribers(self) -> list[int]:
         return self.chats
 
-    async def notify_topic(self, chat_id: int, thread_id: int | None, text: str) -> int | None:
+    async def notify_topic(
+        self, chat_id: int, thread_id: int | None, text: str, image_url: str | None = None
+    ) -> int | None:
         self.topic_texts.append((chat_id, thread_id, text))
+        self.topic_images.append(image_url)
         return self._next_id() if self._delivers else None
 
     async def edit_topic_message(self, chat_id: int, message_id: int, text: str) -> bool:

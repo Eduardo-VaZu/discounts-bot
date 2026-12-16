@@ -11,8 +11,10 @@ class LogNotifierAdapter(Notifier):
     async def subscribers(self) -> list[int]:
         return [0]  # one stand-in chat, so a price drop is logged once
 
-    async def notify_topic(self, chat_id: int, thread_id: int | None, text: str) -> int | None:
-        logger.info("topic %s of chat %s: %s", thread_id, chat_id, text)
+    async def notify_topic(
+        self, chat_id: int, thread_id: int | None, text: str, image_url: str | None = None
+    ) -> int | None:
+        logger.info("topic %s of chat %s: %s (%s)", thread_id, chat_id, text, image_url)
         return 0  # nothing was sent, so there is no real message id
 
     async def edit_topic_message(self, chat_id: int, message_id: int, text: str) -> bool:
