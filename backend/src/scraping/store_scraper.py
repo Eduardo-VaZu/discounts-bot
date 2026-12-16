@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 
 from httpx import AsyncClient
 
@@ -19,3 +19,10 @@ class StoreScraper(ABC):
         """Its products in batches, each one ready to save (a department, a page): an async
         generator, so the round saves a batch before it reads the next and a failure halfway
         keeps what was already read. A batch is never empty and no product comes twice."""
+
+    @abstractmethod
+    def scrape_products(
+        self, http: AsyncClient, skus: Sequence[str]
+    ) -> AsyncIterator[list[ScrapedProduct]]:
+        """Only these products, by the sku this store saved them with, in batches like `scrape`.
+        One the store no longer lists or sells is simply not returned."""

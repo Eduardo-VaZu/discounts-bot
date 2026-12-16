@@ -1,15 +1,19 @@
 """The products use cases against <DB_NAME>_test: what a scraping round saves and /buscar reads."""
 
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
 from sqlalchemy import event
-from sqlmodel import delete
+from sqlmodel import col, delete, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.config import get_engine
 from src.persistency.models import Product
+from src.persistency.repositories.product.product_repository_adapter import (
+    ProductRepositoryAdapter,
+)
 from src.use_cases.products.dependencies import (
     list_categories_handler,
     search_discounted_products_handler,
@@ -265,3 +269,78 @@ async def test_a_price_below_every_price_seen_is_a_record_low(session: AsyncSess
     assert not cheaper_than_now_only.record_low  # 80 was cheaper once
     assert new_low.record_low
     assert new_low.product.record_low
+
+
+async def age(session: AsyncSession, name: str, days: int) -> None:
+    """Makes a saved product look like it was last read `days` ago."""
+    await session.exec(
+        update(Product)
+        .where(col(Product.name) == name)
+        .values(updated_at=col(Product.updated_at) - timedelta(days=days))
+    )
+
+
+async def sync_one(session: AsyncSession, product: ScrapedProduct) -> None:
+    await sync_products_handler(session).handle(SyncProductsCommand([product]))
+
+
+async def test_a_product_not_read_for_a_week_is_not_found_by_name(session: AsyncSession) -> None:
+    await sync_one(session, scraped("100", name="Televisor viejo"))
+    await sync_one(session, scraped("100", name="Televisor nuevo"))
+    await age(session, "Televisor viejo", 8)
+
+    found = await search_products_handler(session).handle(SearchProductsQuery("televisor"))
+
+    assert [p.name for p in found] == ["Televisor nuevo"]
+
+
+async def test_a_product_not_read_for_a_week_is_not_an_offer(session: AsyncSession) -> None:
+    await sync_one(session, scraped("50", name="Viejo", list_price="100"))
+    await sync_one(session, scraped("50", name="Nuevo", list_price="100"))
+    await age(session, "Viejo", 8)
+
+    found = await search_discounted_products_handler(session).handle(
+        SearchDiscountedProductsQuery("televisores")
+    )
+
+    assert [p.name for p in found] == ["Nuevo"]
+
+
+async def test_a_product_not_read_for_a_week_is_not_counted_in_its_department(
+    session: AsyncSession,
+) -> None:
+    await sync_one(session, scraped("50", name="Viejo", list_price="100", category="Hogar/Sala"))
+    await sync_one(session, scraped("50", name="Nuevo", list_price="100", category="Hogar/Sala"))
+    await age(session, "Viejo", 8)
+
+    found = await list_categories_handler(session).handle(ListCategoriesQuery())
+
+    assert [(c.name, c.offers) for c in found] == [("Hogar", 1)]
+
+
+async def test_a_product_not_read_for_a_week_is_not_in_a_topic_backfill(
+    session: AsyncSession,
+) -> None:
+    await sync_one(session, scraped("50", name="Viejo", list_price="100"))
+    await sync_one(session, scraped("50", name="Nuevo", list_price="100"))
+    await age(session, "Viejo", 8)
+
+    found = await ProductRepositoryAdapter(session).find_discounted_between(1, 99, [], 10)
+
+    assert [p.name for p in found] == ["Nuevo"]
+
+
+async def test_the_sync_still_finds_a_product_not_read_for_a_week_and_it_comes_back(
+    session: AsyncSession,
+) -> None:
+    await sync_one(session, scraped("100", name="Televisor"))
+    await age(session, "Televisor", 8)
+    repository = ProductRepositoryAdapter(session)
+
+    assert len(await repository.find_by_store_and_skus("tienda", ["Televisor"])) == 1
+    assert await search_products_handler(session).handle(SearchProductsQuery("televisor")) == []
+
+    await sync_one(session, scraped("100", name="Televisor"))  # a round reads it again
+
+    found = await search_products_handler(session).handle(SearchProductsQuery("televisor"))
+    assert [p.name for p in found] == ["Televisor"]

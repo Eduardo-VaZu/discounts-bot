@@ -41,6 +41,12 @@ class SentOfferRepository(BaseRepository[SentOffer]):
         under the one the sku has now."""
 
     @abstractmethod
+    async def find_open_skus(self, window: timedelta) -> dict[str, list[str]]:
+        """The skus, by store, of the live offers with a known message published in the last
+        `window` by the database clock, each once however many topics published it. A row with
+        no time is left out."""
+
+    @abstractmethod
     async def mark_ended(self, ids: Sequence[UUID]) -> None:
         """Flags these offers as ended, so they are not ended twice."""
 
