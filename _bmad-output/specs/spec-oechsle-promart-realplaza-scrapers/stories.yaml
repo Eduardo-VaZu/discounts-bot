@@ -1,0 +1,59 @@
+- id: "1"
+  title: One VTEX scraper class for Plaza Vea and later stores
+  description: >-
+    Turn PlazaVeaScraper into a VTEX scraper parametrized by store name and
+    base URL, and build the Plaza Vea entry of STORES from it, as CAP-3 says.
+  invoke_dev_with: >-
+    Pure refactor: the Plaza Vea tests pass unchanged apart from the class name,
+    the store name stays "plazavea", and the walk stays the full one.
+- id: "2"
+  title: Discount-first capped walk per department
+  description: >-
+    Add to the VTEX scraper a capped mode that reads each department in
+    descending discount order and stops at the page cap or at a page with no
+    discounted item or under 10%, as CAP-4 says. Plaza Vea keeps its full walk.
+  spec_checkpoint: true
+  invoke_dev_with: >-
+    The cap defaults to 5 pages of 50 and is a constructor parameter. Never stop
+    on a single item, only on a whole page, because Promart's order is noisy.
+    VTEX answers no _from above 2500.
+- id: "3"
+  title: Oechsle scraper
+  description: >-
+    List Oechsle in STORES using the capped walk, with a unit test over a saved
+    response and a recorded live run, as CAP-1 says.
+  done_checkpoint: true
+  invoke_dev_with: >-
+    Store name "oechsle". Cart link /checkout/cart/add?sku=..&qty=1&seller=..&sc=1,
+    checked to work. Any seller with stock and Price above 0. Record requests,
+    minutes and products saved of the live run; the target is 15 minutes at most.
+- id: "4"
+  title: Promart scraper
+  description: >-
+    List Promart in STORES the same way, with its own saved-response test and a
+    recorded live run, as CAP-2 says.
+  invoke_dev_with: >-
+    Store name "promart". Its legacy discount order is noisy (zero-discount items
+    among the top pages): check live whether Intelligent Search sort=discount:desc
+    is cleaner and use that one if so.
+- id: "5"
+  title: Re-read open offers so they end
+  description: >-
+    Each round re-read the store's published, not ended offers by product id so
+    an offer ends when its price goes back up, as CAP-5 says.
+  spec_checkpoint: true
+  invoke_dev_with: >-
+    Repeat fq=productId:<id> up to 50 per request (checked: it returns all ids).
+    The worker's end_offers already ends an offer when the saved price goes back
+    up; this story only makes sure the price is re-read.
+- id: "6"
+  title: Plaza Vea with the capped walk
+  description: >-
+    Build Plaza Vea in STORES with the same pages_per_department as Oechsle and
+    Promart, so its round drops from hours to minutes, as CAP-6 says.
+  spec_checkpoint: true
+  done_checkpoint: true
+  invoke_dev_with: >-
+    Only STORES changes plus a recorded live run. The saved products outside each
+    department's top stop being refreshed: state it in the story spec, with what
+    stays covered (the top of each department, and the open offers story 5 re-reads).
