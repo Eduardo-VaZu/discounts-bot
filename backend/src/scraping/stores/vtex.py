@@ -1,10 +1,11 @@
-"""PlazaVea, a VTEX store: its JSON API lists every product with its price, its price before the
-discount and its category, so no HTML and no browser are needed."""
+"""A VTEX store (Plaza Vea, Oechsle, Promart): its JSON API lists every product with its price,
+its price before the discount and its category, so no HTML and no browser are needed."""
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping, Sequence
 from decimal import Decimal
+from itertools import batched
 from urllib.parse import quote
 
 from httpx import AsyncClient, HTTPError, Response
@@ -15,13 +16,12 @@ from src.use_cases.products.sync_products import ScrapedProduct
 
 logger = logging.getLogger(__name__)
 
-BASE_URL = "https://www.plazavea.com.pe"
 TREE_DEPTH = 3
 PAGE_SIZE = 50
 # VTEX answers no item past this offset of one query.
 QUERY_LIMIT = 2500
-# Departments of the store's own plumbing: thousands of subcategories and no product to buy.
-INTERNAL_DEPARTMENTS = frozenset({"O", "M", "FLUJO COMPRA - NO INACTIVAR"})
+# The lowest minimum of any topic: a capped walk stops at a page with no product this far off.
+MIN_DISCOUNT_PERCENT = 10
 
 
 class _Category(BaseModel):
@@ -59,20 +59,33 @@ class _Listing(BaseModel):
     items: list[_Item]
 
 
-class PlazaVeaScraper(StoreScraper):
-    def __init__(self, base_url: str = BASE_URL, pause_seconds: float = 0.5) -> None:
+class VtexScraper(StoreScraper):
+    def __init__(
+        self,
+        name: str,
+        base_url: str,
+        internal_departments: frozenset[str] = frozenset(),
+        pause_seconds: float = 0.5,
+        pages_per_department: int | None = None,
+    ) -> None:
+        """`internal_departments`: the store's own plumbing departments, with thousands of
+        subcategories and no product to buy. `pages_per_department`: None reads every product;
+        a number reads only that many pages of each department, biggest discount first."""
+        self._name = name
         self._base_url = base_url
+        self._internal_departments = internal_departments
         self._pause_seconds = pause_seconds
+        self._pages_per_department = pages_per_department
 
     @property
     def name(self) -> str:
-        return "plazavea"
+        return self._name
 
     async def scrape(self, http: AsyncClient) -> AsyncIterator[list[ScrapedProduct]]:
         tree = await self._get(http, f"/api/catalog_system/pub/category/tree/{TREE_DEPTH}", {})
         found: dict[str, ScrapedProduct] = {}
         for department in TypeAdapter(list[_Category]).validate_json(tree.content):
-            if department.name in INTERNAL_DEPARTMENTS:
+            if department.name in self._internal_departments:
                 continue
             already = len(found)
             await self._read_or_log(http, department, [department.id], [department.name], found)
@@ -80,6 +93,33 @@ class PlazaVeaScraper(StoreScraper):
             # offers show up as the round goes and a restart loses one department, not all.
             if len(found) > already:
                 yield list(found.values())[already:]
+
+    async def scrape_products(
+        self, http: AsyncClient, skus: Sequence[str]
+    ) -> AsyncIterator[list[ScrapedProduct]]:
+        # A sku is the product id, and VTEX answers every `fq=productId:<id>` it is given.
+        for chunk in batched(skus, PAGE_SIZE, strict=False):
+            found: dict[str, ScrapedProduct] = {}
+            try:
+                response = await self._get(
+                    http,
+                    "/api/catalog_system/pub/products/search",
+                    {
+                        "fq": [f"productId:{sku}" for sku in chunk],
+                        "_from": 0,
+                        "_to": PAGE_SIZE - 1,
+                    },
+                )
+            except HTTPError:
+                logger.exception(
+                    "%s: re-reading %d products failed, going on", self.name, len(chunk)
+                )
+                continue
+            listings = TypeAdapter(list[_Listing]).validate_json(response.content)
+            # A listing with no category is left alone: its saved category is not guessed.
+            self._collect([entry for entry in listings if entry.categories], [], found)
+            if found:
+                yield list(found.values())
 
     async def _read_or_log(
         self,
@@ -106,6 +146,10 @@ class PlazaVeaScraper(StoreScraper):
     ) -> None:
         """A category holds the products of all its children: read it whole when VTEX can serve
         it, otherwise read its children one by one."""
+        if self._pages_per_department is not None:
+            pages = self._pages_per_department
+            await self._read_best_discounts(http, category, names, found, pages)
+            return
         filter_ = "C:/" + "/".join(str(i) for i in ids) + "/"
         listings, total = await self._page(http, filter_, 0)
         if total > QUERY_LIMIT and category.children:
@@ -121,22 +165,65 @@ class PlazaVeaScraper(StoreScraper):
             listings, _ = await self._page(http, filter_, start)
             self._collect(listings, names, found)
 
+    async def _read_best_discounts(
+        self,
+        http: AsyncClient,
+        department: _Category,
+        names: list[str],
+        found: dict[str, ScrapedProduct],
+        max_pages: int,
+    ) -> None:
+        """The department itself, never its children: the cap is far under the query limit.
+        Stops by whole page, never by one product: some stores sort the top pages loosely."""
+        filter_ = f"C:/{department.id}/"
+        for start in range(0, max_pages * PAGE_SIZE, PAGE_SIZE):
+            listings, total = await self._page(http, filter_, start, "OrderByBestDiscountDESC")
+            self._collect(listings, names, found)
+            worth_going_on = any(self._is_discounted(listing) for listing in listings)
+            if not worth_going_on or start + PAGE_SIZE >= total:
+                return
+
+    def _is_discounted(self, listing: _Listing) -> bool:
+        chosen = self._buyable(listing)
+        if chosen is None:
+            return False
+        offer = chosen[1].offer
+        return offer.price * 100 <= offer.list_price * (100 - MIN_DISCOUNT_PERCENT)
+
     async def _page(
-        self, http: AsyncClient, filter_: str, start: int
+        self, http: AsyncClient, filter_: str, start: int, order: str | None = None
     ) -> tuple[list[_Listing], int]:
-        response = await self._get(
-            http,
-            "/api/catalog_system/pub/products/search",
-            {"fq": filter_, "_from": start, "_to": start + PAGE_SIZE - 1},
-        )
+        params: Mapping[str, str | int | list[str]] = {
+            "fq": filter_,
+            "_from": start,
+            "_to": start + PAGE_SIZE - 1,
+        }
+        if order is not None:
+            params["O"] = order
+        response = await self._get(http, "/api/catalog_system/pub/products/search", params)
         total = int(response.headers["resources"].rsplit("/", 1)[1])
         return TypeAdapter(list[_Listing]).validate_json(response.content), total
 
-    async def _get(self, http: AsyncClient, path: str, params: dict[str, str | int]) -> Response:
+    async def _get(
+        self, http: AsyncClient, path: str, params: Mapping[str, str | int | list[str]]
+    ) -> Response:
         await asyncio.sleep(self._pause_seconds)  # one request at a time, never in a burst
         response = await http.get(self._base_url + path, params=params)
         response.raise_for_status()
         return response
+
+    @staticmethod
+    def _buyable(listing: _Listing) -> tuple[_Item, _Seller] | None:
+        """The first item and seller that can be bought: available and with a price."""
+        return next(
+            (
+                (item, seller)
+                for item in listing.items
+                for seller in item.sellers
+                if seller.offer.available and seller.offer.price > 0
+            ),
+            None,
+        )
 
     def _collect(
         self, listings: list[_Listing], names: list[str], found: dict[str, ScrapedProduct]
@@ -144,15 +231,7 @@ class PlazaVeaScraper(StoreScraper):
         for listing in listings:
             if listing.product_id in found:
                 continue
-            chosen = next(
-                (
-                    (item, seller)
-                    for item in listing.items
-                    for seller in item.sellers
-                    if seller.offer.available and seller.offer.price > 0
-                ),
-                None,
-            )
+            chosen = self._buyable(listing)
             if chosen is None:
                 continue
             item, seller = chosen
