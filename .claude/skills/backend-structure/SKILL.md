@@ -164,7 +164,7 @@ barrel never imports itself in a cycle.
 | Package | Barrel exports |
 |---|---|
 | `use_cases/<group>/<use_case>/`, `use_cases/<group>/` | handler, command or query, contract; the group's contract, mapper |
-| `config/` | `get_settings`, `Settings`, `get_engine`, `get_session` |
+| `config/` | `get_settings`, `Settings`, `get_engine` |
 | `shared/domain/` | the domain errors |
 | `routers/http/` | `register_domain_error_handlers` |
 | `persistency/models/` | every model, plus `metadata` |
