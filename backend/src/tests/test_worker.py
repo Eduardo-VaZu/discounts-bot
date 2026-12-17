@@ -121,8 +121,10 @@ class FakeOpenOffers:
 
 
 class RecordingNotifier(Notifier):
-    def __init__(self, delivers: bool = True) -> None:
+    def __init__(self, delivers: bool = True, refuses: frozenset[int] = frozenset()) -> None:
         self._delivers = delivers
+        # The topic messages Telegram refuses, by their 1-based order of arrival.
+        self._refuses = refuses
         self._last_id = 700
         self.edits: list[tuple[int, int, str]] = []
         self.chats: list[int] = []
@@ -137,7 +139,8 @@ class RecordingNotifier(Notifier):
     ) -> int | None:
         self.topic_texts.append((chat_id, thread_id, text))
         self.topic_images.append(image_url)
-        return self._next_id() if self._delivers else None
+        refused = not self._delivers or len(self.topic_texts) in self._refuses
+        return None if refused else self._next_id()
 
     async def edit_topic_message(self, chat_id: int, message_id: int, text: str) -> bool:
         self.edits.append((chat_id, message_id, text))
@@ -314,11 +317,9 @@ async def test_every_offer_goes_as_its_own_text_even_with_a_picture(
     await worker.publish_topic_offers(notifier, (CHAT,), offers_of(first, second))
 
     assert notifier.topic_texts == [(CHAT, THREAD, offer_text(p)) for p in (first[0], second[0])]
-    assert [(p.sku, p.message_id, p.position) for p in marked[0].prices] == [
-        ("1", 701, 0),
-        ("2", 702, 0),
-    ]
-    assert [p.block for p in marked[0].prices] == [offer_text(first[0]), offer_text(second[0])]
+    prices = [p for command in marked for p in command.prices]
+    assert [(p.sku, p.message_id, p.position) for p in prices] == [("1", 701, 0), ("2", 702, 0)]
+    assert [p.block for p in prices] == [offer_text(first[0]), offer_text(second[0])]
 
 
 async def test_an_offer_telegram_refuses_stays_unrecorded(
@@ -346,9 +347,68 @@ async def test_a_batch_is_one_message_per_offer_and_each_one_is_recorded(
 
     assert [t for _, _, t in notifier.topic_texts] == [offer_text(d[0]) for d in deals]
     # No message holds two offers: every recorded offer has a message of its own.
-    recorded = [p.message_id for p in marked[0].prices]
+    prices = [p for command in marked for p in command.prices]
+    recorded = [p.message_id for p in prices]
     assert len(recorded) == len(set(recorded)) == 5
-    assert [p.sku for p in marked[0].prices] == ["0", "1", "2", "3", "4"]
+    assert [p.sku for p in prices] == ["0", "1", "2", "3", "4"]
+
+
+async def test_each_offer_is_recorded_on_its_own_as_soon_as_it_is_sent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marked: list[MarkOffersPublishedCommand] = []
+    round_with(monkeypatch, marked=marked)
+    deals = [deal(str(n), 10 + n) for n in range(3)]
+
+    await worker.publish_topic_offers(RecordingNotifier(), (CHAT,), offers_of(*deals))
+
+    # One command per offer, so a restart in the middle of a batch loses none of the sent ones.
+    assert [[p.sku for p in command.prices] for command in marked] == [["0"], ["1"], ["2"]]
+
+
+async def test_a_refused_offer_between_accepted_ones_does_not_stop_the_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marked: list[MarkOffersPublishedCommand] = []
+    round_with(monkeypatch, marked=marked)
+    notifier = RecordingNotifier(refuses=frozenset({2}))
+
+    await worker.publish_topic_offers(
+        notifier, (CHAT,), offers_of(*(deal(str(n), 10 + n) for n in range(3)))
+    )
+
+    assert len(notifier.topic_texts) == 3
+    assert [p.sku for command in marked for p in command.prices] == ["0", "2"]
+
+
+async def test_a_topic_that_refuses_three_in_a_row_is_left_alone_for_the_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marked: list[MarkOffersPublishedCommand] = []
+    round_with(monkeypatch, marked=marked)
+    notifier = RecordingNotifier(delivers=False)
+
+    await worker.publish_topic_offers(
+        notifier, (CHAT,), offers_of(*(deal(str(n), 10 + n) for n in range(5)))
+    )
+
+    assert len(notifier.topic_texts) == worker.REFUSALS_BEFORE_SKIP == 3
+    assert marked == []
+
+
+async def test_an_accepted_offer_resets_the_count_of_refusals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marked: list[MarkOffersPublishedCommand] = []
+    round_with(monkeypatch, marked=marked)
+    notifier = RecordingNotifier(refuses=frozenset({1, 2, 4, 5}))
+
+    await worker.publish_topic_offers(
+        notifier, (CHAT,), offers_of(*(deal(str(n), 10 + n) for n in range(6)))
+    )
+
+    assert len(notifier.topic_texts) == 6
+    assert [p.sku for command in marked for p in command.prices] == ["2", "5"]
 
 
 def backfill_returning(monkeypatch: pytest.MonkeyPatch, offers: TopicOffers | None) -> None:

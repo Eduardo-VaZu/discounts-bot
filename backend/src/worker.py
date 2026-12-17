@@ -62,11 +62,7 @@ from src.use_cases.topics.list_open_offers import ListOpenOffersQuery
 from src.use_cases.topics.list_topics import ListTopicsQuery
 from src.use_cases.topics.mark_offers_published import MarkOffersPublishedCommand
 from src.use_cases.topics.report_topics import ReportTopicsQuery
-from src.use_cases.topics.select_topic_offers import (
-    OfferPrice,
-    SelectTopicOffersCommand,
-    TopicOffers,
-)
+from src.use_cases.topics.select_topic_offers import SelectTopicOffersCommand, TopicOffers
 from src.use_cases.topics.update_topic import UpdateTopicCommand
 
 logger = logging.getLogger("worker")
@@ -75,6 +71,10 @@ REPORT_INTERVAL_SECONDS = 3600
 # The drops of a batch each chat is told one by one; the rest are only counted, so one scraping
 # batch never fills a chat with offers.
 DROPS_SHOWN = 8
+# A topic that refuses this many offers in a row (a deleted thread, a bot without permission) gets
+# no more of its batch. Not the first refusal: one offer with a text Telegram rejects would block
+# its whole topic, since it is always first by discount.
+REFUSALS_BEFORE_SKIP = 3
 
 
 class Polling(Protocol):
@@ -97,23 +97,37 @@ async def heartbeat() -> None:
 async def publish_topic_offers(
     notifier: Notifier, allowed: Sequence[int], offers: TopicOffers
 ) -> None:
-    """Sends each offer to its topic as its own message and records it only if Telegram
-    delivered it: a refused send leaves it unrecorded, so the next round selects it again. A chat
-    off the allowed list gets nothing and nothing is recorded."""
+    """Sends each offer to its topic as its own message and records each one as soon as Telegram
+    delivers it, so a restart in the middle of the batch loses no sent offer and the next round
+    does not send it again. A refused send leaves the offer unrecorded, so the next round selects
+    it again; after REFUSALS_BEFORE_SKIP in a row the rest of the batch is left out. A chat off the
+    allowed list gets nothing and nothing is recorded."""
     if allowed and offers.chat_id not in allowed:
         return
-    delivered: list[OfferPrice] = []
-    for product, price in zip(offers.products, offers.prices, strict=True):
+    refused = 0
+    for done, (product, price) in enumerate(
+        zip(offers.products, offers.prices, strict=True), start=1
+    ):
         sent = await send_offer(notifier, offers.chat_id, offers.thread_id, product)
-        if sent is not None:
-            message_id, block = sent
-            delivered.append(price.model_copy(update={"message_id": message_id, "block": block}))
-    if not delivered:
-        return
-    async with AsyncSession(get_engine(), expire_on_commit=False) as session:
-        await mark_offers_published_handler(session).handle(
-            MarkOffersPublishedCommand(topic_id=offers.topic_id, prices=delivered)
-        )
+        if sent is None:
+            refused += 1
+            if refused == REFUSALS_BEFORE_SKIP:
+                logger.warning(
+                    "topic %s of chat %s refused %s offers in a row, %s left out of this batch",
+                    offers.thread_id,
+                    offers.chat_id,
+                    refused,
+                    len(offers.products) - done,
+                )
+                return
+            continue
+        refused = 0
+        message_id, block = sent
+        delivered = price.model_copy(update={"message_id": message_id, "block": block})
+        async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+            await mark_offers_published_handler(session).handle(
+                MarkOffersPublishedCommand(topic_id=offers.topic_id, prices=[delivered])
+            )
 
 
 async def tell_drops(notifier: Notifier, changes: Sequence[PriceChange]) -> None:
