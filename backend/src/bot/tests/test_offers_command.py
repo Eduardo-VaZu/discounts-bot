@@ -1,12 +1,17 @@
+import asyncio
 from decimal import Decimal
 from io import BytesIO
 from unittest.mock import AsyncMock
 
+import pytest
 from aiogram.types import BufferedInputFile
 from openpyxl import load_workbook
 
+from src.bot import telegram_router
 from src.bot.keyboards import excel_keyboard
 from src.bot.messages import (
+    excel_busy_text,
+    excel_cut_text,
     excel_prompt_text,
     no_offers_in_category_text,
     no_offers_saved_text,
@@ -114,3 +119,78 @@ async def test_excel_with_a_category_sends_only_that_category() -> None:
 
     assert search.call_args.args[0].category == "bebidas"
     assert message.answer_document.call_args.args[0].filename == "ofertas-bebidas.xlsx"
+
+
+async def test_excel_asks_for_one_more_offer_than_it_can_hold_to_know_if_it_cut_the_list(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(telegram_router, "EXCEL_MAX_OFFERS", 3)
+    message, command, search = AsyncMock(), AsyncMock(), AsyncMock()
+    command.args = None
+    search.return_value = [offer("A")]
+
+    await excel(message, command, search)
+
+    assert search.call_args.args[0].limit == 4
+
+
+async def test_an_export_over_the_limit_is_cut_and_says_so(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(telegram_router, "EXCEL_MAX_OFFERS", 3)
+    message, command, search = AsyncMock(), AsyncMock(), AsyncMock()
+    command.args = None
+    search.return_value = [offer(n) for n in "ABCD"]
+
+    await excel(message, command, search)
+
+    sent = message.answer_document.call_args.args[0]
+    assert load_workbook(BytesIO(sent.data)).worksheets[0].max_row == 4  # the header and 3 offers
+    assert message.answer_document.call_args.kwargs["caption"] == excel_cut_text(3)
+
+
+async def test_an_export_that_fits_has_no_caption(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(telegram_router, "EXCEL_MAX_OFFERS", 3)
+    message, command, search = AsyncMock(), AsyncMock(), AsyncMock()
+    command.args = None
+    search.return_value = [offer(n) for n in "ABC"]
+
+    await excel(message, command, search)
+
+    assert "caption" not in message.answer_document.call_args.kwargs
+
+
+async def test_a_chat_has_one_export_at_a_time() -> None:
+    gate = asyncio.Event()
+
+    async def slow_search(_query: object) -> list[ProductContract]:
+        await gate.wait()
+        return [offer("A")]
+
+    first, second = AsyncMock(), AsyncMock()
+    first.chat.id = second.chat.id = 55
+    command = AsyncMock()
+    command.args = None
+
+    running = asyncio.create_task(excel(first, command, slow_search))
+    await asyncio.sleep(0)
+    await excel(second, command, slow_search)
+    gate.set()
+    await running
+
+    second.answer.assert_awaited_once_with(excel_busy_text())
+    second.answer_document.assert_not_called()
+    first.answer_document.assert_awaited_once()
+
+
+async def test_a_failed_export_does_not_keep_the_chat_locked() -> None:
+    message, command = AsyncMock(), AsyncMock()
+    message.chat.id = 56
+    command.args = None
+    failing = AsyncMock(side_effect=RuntimeError("database down"))
+
+    with pytest.raises(RuntimeError):
+        await excel(message, command, failing)
+    await excel(message, command, AsyncMock(return_value=[offer("A")]))
+
+    message.answer_document.assert_awaited_once()

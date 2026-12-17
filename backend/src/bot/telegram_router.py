@@ -14,6 +14,8 @@ from src.bot.category_callbacks import ShowExcel, ShowOffers
 from src.bot.keyboards import categories_keyboard, excel_keyboard
 from src.bot.messages import (
     categories_prompt_text,
+    excel_busy_text,
+    excel_cut_text,
     excel_prompt_text,
     no_offers_in_category_text,
     no_offers_saved_text,
@@ -45,8 +47,11 @@ type ListCategories = Callable[[ListCategoriesQuery], Awaitable[list[CategoryCon
 type SubscribeChat = Callable[[SubscribeChatCommand], Awaitable[None]]
 type UnsubscribeChat = Callable[[UnsubscribeChatCommand], Awaitable[None]]
 
-# A sheet is never cut short, but a query needs a number: far above any store's catalog.
+# The most offers one sheet holds: far above any store's catalog and under Excel's own row limit.
+# A longer list is cut and the caption says so.
 EXCEL_MAX_OFFERS = 100_000
+# Chats with an export being built: one at a time each, since a sheet takes seconds and memory.
+exporting: set[int] = set()
 
 router = Router()
 router.message.filter(allowed_chat)
@@ -185,14 +190,29 @@ async def send_excel(
     department: bool = False,
 ) -> None:
     """The offers of a category, or of every category when it is empty, as a workbook."""
-    query = SearchDiscountedProductsQuery(
-        category=category, limit=EXCEL_MAX_OFFERS, department=department
-    )
-    products = await search_discounted_products(query)
-    if not products:
-        await message.answer(no_offers_saved_text())
+    chat_id = message.chat.id
+    if chat_id in exporting:
+        await message.answer(excel_busy_text())
         return
-    # Building a big sheet takes a second or more: off the event loop, so the bot keeps answering.
-    data = await asyncio.to_thread(offers_workbook, products)
-    name = "-".join(filter(None, ["ofertas", re.sub(r"\W+", "-", category.lower()).strip("-")]))
-    await message.answer_document(BufferedInputFile(data, filename=f"{name}.xlsx"))
+    exporting.add(chat_id)
+    try:
+        # One more than the sheet holds, to know whether the list was cut.
+        query = SearchDiscountedProductsQuery(
+            category=category, limit=EXCEL_MAX_OFFERS + 1, department=department
+        )
+        products = await search_discounted_products(query)
+        if not products:
+            await message.answer(no_offers_saved_text())
+            return
+        cut = len(products) > EXCEL_MAX_OFFERS
+        # Building a big sheet takes seconds: off the event loop, so the bot keeps answering.
+        data = await asyncio.to_thread(offers_workbook, products[:EXCEL_MAX_OFFERS])
+        slug = re.sub(r"\W+", "-", category.lower()).strip("-")
+        name = "-".join(filter(None, ["ofertas", slug]))
+        document = BufferedInputFile(data, filename=f"{name}.xlsx")
+        if cut:
+            await message.answer_document(document, caption=excel_cut_text(EXCEL_MAX_OFFERS))
+        else:
+            await message.answer_document(document)
+    finally:
+        exporting.discard(chat_id)

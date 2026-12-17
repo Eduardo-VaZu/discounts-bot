@@ -140,6 +140,17 @@ def no_offers_in_category_text() -> str:
     return "No encontré ofertas en esa categoría."
 
 
+def excel_busy_text() -> str:
+    return "Ya estoy armando un Excel para este chat: espera a que llegue."
+
+
+def excel_cut_text(limit: int) -> str:
+    return (
+        f"Hay más ofertas que las {limit:,} del archivo, que trae las de mayor descuento. "
+        "Pide una categoría con /excel <categoría> para ver el resto."
+    )
+
+
 def excel_prompt_text(category: str) -> str:
     return f"Todas las ofertas de {category} en una hoja de Excel:"
 

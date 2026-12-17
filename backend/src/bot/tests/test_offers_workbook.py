@@ -1,5 +1,6 @@
 from decimal import Decimal
 from io import BytesIO
+from time import perf_counter
 
 from openpyxl import load_workbook
 
@@ -38,3 +39,21 @@ def test_the_header_has_a_filter_and_stays_in_view() -> None:
 
     assert sheet.auto_filter.ref == "A1:G2"
     assert sheet.freeze_panes == "A2"
+
+
+def test_the_percent_column_is_formatted_as_a_percentage() -> None:
+    sheet = load_workbook(BytesIO(offers_workbook([offer("A", "90", "120")]))).worksheets[0]
+
+    assert sheet["F2"].number_format == "0%"
+
+
+def test_a_big_export_takes_time_in_proportion_to_its_rows() -> None:
+    products = [offer(f"p{n}", "90", "120") for n in range(30_000)]
+
+    started = perf_counter()
+    data = offers_workbook(products)
+    seconds = perf_counter() - started
+
+    # Looking up the last row of the sheet for each row made this quadratic: 10,000 rows took 6 s.
+    assert seconds < 5
+    assert len(read(data)) == 30_001
