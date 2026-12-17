@@ -1,6 +1,5 @@
-"""How the whole bot sends an offer: a text message per offer, with the product image as its
-preview. The commands, the topics and the price drops all go through here, so an offer looks
-the same wherever it shows."""
+"""How the whole bot sends an offer: a text message per offer, with no picture. The commands, the
+topics and the price drops all go through here, so an offer looks the same wherever it shows."""
 
 from collections.abc import Sequence
 from decimal import Decimal
@@ -22,7 +21,7 @@ async def send_offer(
     shown struck, the regular one unless told. The id of the message and what it said, or None
     when nothing was delivered."""
     text = offer_text(product, before)
-    message_id = await notifier.notify_topic(chat_id, thread_id, text, product.image_url)
+    message_id = await notifier.notify_topic(chat_id, thread_id, text)
     return None if message_id is None else (message_id, text)
 
 

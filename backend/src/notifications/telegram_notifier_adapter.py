@@ -49,13 +49,11 @@ class TelegramNotifierAdapter(Notifier):
     async def subscribers(self) -> list[int]:
         return await self._list_chats()
 
-    async def notify_topic(
-        self, chat_id: int, thread_id: int | None, text: str, image_url: str | None = None
-    ) -> int | None:
+    async def notify_topic(self, chat_id: int, thread_id: int | None, text: str) -> int | None:
         # A topic deleted by hand or a bot with no right to write there must not stop the round;
         # the caller learns it from the None and keeps the offers for the next round.
         try:
-            return await self._send(chat_id, text, thread_id, image_url)
+            return await self._send(chat_id, text, thread_id)
         except TelegramForbiddenError:
             await self._forget(chat_id)
             return None
@@ -97,15 +95,7 @@ class TelegramNotifierAdapter(Notifier):
             return False
         return True
 
-    async def _send(
-        self, chat_id: int, text: str, thread_id: int | None, image_url: str | None
-    ) -> int:
-        # The image is only a preview: when Telegram cannot fetch it the text still goes out.
-        preview = (
-            LinkPreviewOptions(url=image_url, prefer_small_media=True)
-            if image_url
-            else LinkPreviewOptions(is_disabled=True)
-        )
+    async def _send(self, chat_id: int, text: str, thread_id: int | None) -> int:
         sent = await self._paced(
             chat_id,
             lambda: self._bot.send_message(
@@ -113,7 +103,7 @@ class TelegramNotifierAdapter(Notifier):
                 text,
                 message_thread_id=thread_id,
                 parse_mode=ParseMode.HTML,
-                link_preview_options=preview,
+                link_preview_options=LinkPreviewOptions(is_disabled=True),
             ),
         )
         return sent.message_id

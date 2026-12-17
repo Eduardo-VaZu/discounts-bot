@@ -27,22 +27,6 @@ async def test_a_product_goes_as_one_text_message() -> None:
     assert sent == (20, offer_text(TV))
 
 
-async def test_the_picture_of_the_product_goes_with_the_message_to_be_its_preview() -> None:
-    notifier = FakeNotifier()
-
-    await send_offer(notifier, -100, 7, TV)
-
-    assert notifier.images == ["https://img/tv.jpg"]
-
-
-async def test_a_product_without_a_picture_sends_no_image() -> None:
-    notifier = FakeNotifier()
-
-    await send_offer(notifier, -100, 7, TV.model_copy(update={"image_url": None}))
-
-    assert notifier.images == [None]
-
-
 async def test_a_chat_with_no_thread_gets_the_message_itself() -> None:
     notifier = FakeNotifier()
 

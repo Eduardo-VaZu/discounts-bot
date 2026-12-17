@@ -97,9 +97,7 @@ class DiesOnThirdSend(Notifier):
     async def subscribers(self) -> list[int]:
         return []
 
-    async def notify_topic(
-        self, chat_id: int, thread_id: int | None, text: str, image_url: str | None = None
-    ) -> int | None:
+    async def notify_topic(self, chat_id: int, thread_id: int | None, text: str) -> int | None:
         self.sent += 1
         if self.sent == 3:
             raise RuntimeError("the worker was stopped")

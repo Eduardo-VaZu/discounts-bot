@@ -157,16 +157,12 @@ class RecordingNotifier(Notifier):
         self.edits: list[tuple[int, int, str]] = []
         self.chats: list[int] = []
         self.topic_texts: list[tuple[int, int | None, str]] = []
-        self.topic_images: list[str | None] = []
 
     async def subscribers(self) -> list[int]:
         return self.chats
 
-    async def notify_topic(
-        self, chat_id: int, thread_id: int | None, text: str, image_url: str | None = None
-    ) -> int | None:
+    async def notify_topic(self, chat_id: int, thread_id: int | None, text: str) -> int | None:
         self.topic_texts.append((chat_id, thread_id, text))
-        self.topic_images.append(image_url)
         refused = not self._delivers or len(self.topic_texts) in self._refuses
         return None if refused else self._next_id()
 
@@ -769,12 +765,10 @@ class GatedNotifier(RecordingNotifier):
         self.first_send = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def notify_topic(
-        self, chat_id: int, thread_id: int | None, text: str, image_url: str | None = None
-    ) -> int | None:
+    async def notify_topic(self, chat_id: int, thread_id: int | None, text: str) -> int | None:
         self.first_send.set()
         await self.release.wait()
-        return await super().notify_topic(chat_id, thread_id, text, image_url)
+        return await super().notify_topic(chat_id, thread_id, text)
 
 
 async def test_a_topic_fill_waits_for_the_batch_that_is_being_published(

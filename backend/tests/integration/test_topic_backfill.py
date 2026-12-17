@@ -209,9 +209,7 @@ class YieldingNotifier(Notifier):
     async def subscribers(self) -> list[int]:
         return []
 
-    async def notify_topic(
-        self, chat_id: int, thread_id: int | None, text: str, image_url: str | None = None
-    ) -> int | None:
+    async def notify_topic(self, chat_id: int, thread_id: int | None, text: str) -> int | None:
         await asyncio.sleep(0)
         self.sent.append(text)
         return 800 + len(self.sent)

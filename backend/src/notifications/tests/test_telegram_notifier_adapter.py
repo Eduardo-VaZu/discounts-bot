@@ -28,16 +28,13 @@ async def test_a_topic_gets_the_text_in_its_own_thread() -> None:
     assert kwargs["link_preview_options"].is_disabled
 
 
-async def test_a_message_with_a_picture_asks_telegram_to_preview_it_small() -> None:
+async def test_a_message_never_shows_a_link_preview_or_picture() -> None:
     bot = AsyncMock()
+    notifier = TelegramNotifierAdapter(bot, AsyncMock(), AsyncMock())
 
-    await TelegramNotifierAdapter(bot, AsyncMock(), AsyncMock()).notify_topic(
-        -100, 45, "offer", "https://img/tv.jpg"
-    )
+    await notifier.notify_topic(-100, 45, "offer with https://example.com/tv in it")
 
-    preview = bot.send_message.call_args.kwargs["link_preview_options"]
-    assert preview.url == "https://img/tv.jpg" and preview.prefer_small_media
-    assert preview.is_disabled is not True  # left to Telegram's default, which is on
+    assert bot.send_message.call_args.kwargs["link_preview_options"].is_disabled
 
 
 async def test_a_topic_that_cannot_be_written_to_is_reported_as_not_delivered() -> None:
