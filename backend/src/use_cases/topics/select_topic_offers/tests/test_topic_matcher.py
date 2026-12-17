@@ -16,11 +16,11 @@ def topic(low: int = 80, high: int = 99, categories: list[str] | None = None) ->
     )
 
 
-def product(price: str, category: str = "Tecnologia/Laptops") -> ScrapedProduct:
+def product(price: str, category: str = "Tecnologia/Laptops", name: str = "TV") -> ScrapedProduct:
     return ScrapedProduct(
         store="plazavea",
         sku="1",
-        name="TV",
+        name=name,
         url="https://example.com/1",
         category=category,
         price=Decimal(price),
@@ -52,3 +52,23 @@ def test_software_licenses_are_in_no_topic() -> None:
     # Only the software category: its neighbours and look-alikes stay.
     assert topic_takes(topic(1, 99), product("10", "Tecnología/Cómputo/Laptops"))
     assert topic_takes(topic(1, 99), product("10", "Software Libre/Libros"))
+
+
+def test_a_license_is_in_no_topic_even_when_its_seller_filed_it_elsewhere() -> None:
+    drives = "Tecnología/Almacenamiento/Memorias USB y Discos Duros"
+    for name in (
+        "Licencia Microsoft SQL Server",
+        "Antivirus ESET Smart Security Premium 5PC 3 Años",
+        "5 Licencias Microsoft Windows 10 Pro",
+        "Autocue Software de teleprompter, licencia de 1 año en USB",
+    ):
+        assert not topic_takes(topic(1, 99), product("10", drives, name)), name
+
+
+def test_a_product_that_only_mentions_windows_or_a_licensed_brand_stays() -> None:
+    laptop = "Laptop Lenovo IdeaPad 15.6 Ryzen 5 Windows 11 Home"
+    desk = "Escritorio Office Negro Amaderado"
+    toy = "Pack 6 Carros Cars Rayo Mcqueen Con Licencia Goma Resistente"
+    pencil_case = "Cartuchera Escolar Mickey Mouse Importado de Licencia"
+    for name in (laptop, desk, toy, pencil_case):
+        assert topic_takes(topic(1, 99), product("10", name=name)), name

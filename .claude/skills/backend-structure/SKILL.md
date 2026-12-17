@@ -1,6 +1,6 @@
 ---
 name: backend-structure
-description: Where each backend file goes in this project (FastAPI plus a scraping worker with a Telegram bot (httpx, selectolax, Playwright, aiogram), with uv) - layers, which layer may import which, naming, unit of work, errors, tests. Use when adding or changing an endpoint, use case, repository, model or backend test, or when deciding where a backend file belongs.
+description: Where each backend file goes in this project (a scraping worker with a Telegram bot (httpx, Playwright, aiogram), with uv) - layers, which layer may import which, naming, unit of work, errors, tests. Use when adding or changing an endpoint, use case, repository, model or backend test, or when deciding where a backend file belongs.
 ---
 # Backend structure
 
@@ -105,17 +105,17 @@ Answer each with yes or no; a no is a finding.
 - Are there empty folders or pass-through modules?
 - Did the backend and frontend contracts change together (when there is a frontend)?
 
-## This backend: FastAPI
+## This backend: the layers and the dormant HTTP shape
 
 **There is no HTTP app now.** `main.py`, `routers/`, `persistency/checks/` and `shared/domain/`
-were removed, and so were FastAPI and uvicorn: the only process is the worker (see "the worker"
-below). The FastAPI parts of this section (tree, `Depends` wiring, errors to HTTP, the `client`
-fixture) describe the shape to bring back if an API returns; until then the integration suite
-calls the use-case handlers with a session, as `tests/integration/test_products.py` does.
+were removed with the web framework and its server: the only process is the worker (see "the
+worker" below). The HTTP parts of this section (tree, `Depends` wiring, errors to HTTP, the
+`client` fixture) describe the shape to bring back if an API returns; until then the integration
+suite calls the use-case handlers with a session, as `tests/integration/test_products.py` does.
 
 ### Stack and versions
 
-Python 3.15 with uv 0.13.9 · FastAPI 0.165.0 · SQLModel 0.0.50 (SQLAlchemy async, psycopg
+Python 3.15 with uv 0.13.9 · SQLModel 0.0.50 (SQLAlchemy async, psycopg
 3.3.9) · Alembic 1.20.1 · pydantic-settings 2.16.3 · pytest 9.2.0 + pytest-asyncio
 1.5.0 + httpx · ruff 0.17.6 · pyright 1.1.414 (strict).
 
@@ -135,7 +135,7 @@ backend/
       foos/                   one package per group
         foo_contract.py       what several use cases share: the resource, its id
         foo_mapper.py         the only place a model becomes the public contract
-        dependencies.py       FastAPI providers of this group's handlers
+        dependencies.py       providers of this group's handlers
         create_foo/           one package per use case
           create_foo_contract.py   its input and output (Pydantic)
           create_foo_command.py    the message
@@ -296,7 +296,7 @@ always writes inside `unit_of_work.execute(...)`.
 
 ### Wiring
 
-FastAPI `Depends` is the container. `persistency/dependencies.py` binds ports to adapters
+With an HTTP API, the framework's `Depends` is the container. `persistency/dependencies.py` binds ports to adapters
 (`unit_of_work(session = Depends(get_session)) -> UnitOfWork`); `use_cases/<group>/dependencies.py`
 builds the group's handlers from the ports; a router declares
 `handler: Annotated[CreateFooHandler, Depends(create_foo_handler)]`. Use `Annotated`, never a
@@ -305,7 +305,7 @@ builds the group's handlers from the ports; a router declares
 ### Errors to HTTP
 
 `routers/http/domain_error_handlers.py` maps `NotFoundError` 404, `ConflictError` 409,
-`BusinessRuleError` 422; anything else 500 with a generic body. FastAPI's own validation answers 422
+`BusinessRuleError` 422; anything else 500 with a generic body. The framework's own validation answers 422
 for a malformed body: keep it, and make the frontend read 422 as invalid input. A unique-index violation is caught in the adapter (`IntegrityError`) and raised as `ConflictError`.
 
 ### Configuration
@@ -348,8 +348,9 @@ is a field there, a key in `.env.example` and a line in the backend's `environme
 
 ### More of the stack
 
-httpx 0.28.1 (HTTP client) · selectolax 1.0.2 (HTML parser) · Playwright 1.65.1 (a real browser,
-in the `browser` service) · aiogram 3.34.0 (Telegram bot).
+httpx 0.28.1 (HTTP client) · Playwright 1.65.1 (a real browser, in the `browser` service, off
+by default) · aiogram 3.34.0 (Telegram bot). No HTML parser is installed: the three stores read
+JSON.
 
 ### One process
 
@@ -390,7 +391,7 @@ never import an edge.
    `scrape(http)` is an async generator of batches (a department, a page: each a non-empty `list[ScrapedProduct]` with no product seen before), validated by Pydantic (a price ≤ 0 or an empty
    sku fails there, and the round skips the store).
 2. Read through the `http` client it receives. Prefer the store's JSON API (VTEX stores answer
-   `/api/catalog_system/pub/products/search`) over HTML; parse HTML with selectolax; use
+   `/api/catalog_system/pub/products/search`) over HTML; if a store needs HTML, add a parser with `make add-backend`; use
    `async with open_browser() as browser:` only when the store needs JavaScript or rejects plain HTTP.
 3. One line in `STORES`.
 4. A unit test beside it, `stores/tests/test_<store>.py`, over a saved response

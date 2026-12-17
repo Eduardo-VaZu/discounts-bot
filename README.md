@@ -4,9 +4,9 @@ A Telegram bot that tells you when prices drop. A worker scrapes the stores on a
 the last price of every product and posts the discounts and the price drops in a chat or in the
 topics of a forum group.
 
-- Stores: Plaza Vea, read through the JSON API of VTEX, the platform it runs on (no HTML, no browser).
+- Stores: Plaza Vea, Oechsle and Promart, read through the JSON API of VTEX, the platform they run on (no HTML, no browser).
 - Each offer links to the product and to a "🛒 Agregar" link that puts it in the buyer's cart.
-- `backend/`: one worker process in Python with uv (httpx, selectolax, Playwright, aiogram, SQLModel, Alembic) and PostgreSQL.
+- `backend/`: one worker process in Python with uv (httpx, Playwright, aiogram, SQLModel, Alembic) and PostgreSQL.
 
 ## What the bot does
 
@@ -27,11 +27,14 @@ The host needs only **Docker** (Docker Desktop on Windows and macOS) and **make*
 
 ```bash
 cp .env.example .env   # first time only, then fill in the values
-make up                # database, pgAdmin, migrations, the browser and the worker
+make up                # database, pgAdmin, migrations and the worker
 ```
 
 - pgAdmin: http://localhost:<PGADMIN_PORT> (5050 by default). Log in with `PGADMIN_EMAIL` and
   `PGADMIN_PASSWORD`; the database is already listed, and asks once for `DB_PASSWORD`.
+
+`TELEGRAM_CHAT_IDS` in the root `.env` lists the chats the bot answers: with an empty list it
+answers nobody. The database is published on `127.0.0.1` only.
 
 Ports and credentials live in the root `.env`. After changing it, run `make up` again: a running
 container keeps the values it started with. The worker does not reload on a code change:
@@ -49,7 +52,10 @@ make migration-check                           # fail if a model change has no m
 make add-backend pkg=<name>                    # add a dependency (add-backend)
 make lock                                      # rewrite the lockfiles after editing a manifest
 make build                                     # rebuild after a manifest, Dockerfile or config change
-make clean                                     # stop and delete the database volume
+make backup                                    # dump the database to backups/descuentos.dump
+make restore file=descuentos                   # load backups/descuentos.dump, replacing the data
+make clean confirm=yes                         # stop and delete the database volume (backup first)
+make build-images                              # build the prod and migration images, as CI does
 ```
 
 Editor autocompletion needs the dependencies on the host too: each folder's README says how to

@@ -1,6 +1,6 @@
 ---
 name: migrations
-description: How the database schema changes in this project (FastAPI plus a scraping worker with a Telegram bot (httpx, selectolax, Playwright, aiogram), with uv) - generate, read, apply, check. Use whenever you add, change, rename or delete anything the ORM maps (a model, a column, a type, a constraint, an index, a relation), even when it looks harmless.
+description: How the database schema changes in this project (a scraping worker with a Telegram bot (httpx, Playwright, aiogram), with uv) - generate, read, apply, check. Use whenever you add, change, rename or delete anything the ORM maps (a model, a column, a type, a constraint, an index, a relation), even when it looks harmless.
 ---
 # Migrations
 

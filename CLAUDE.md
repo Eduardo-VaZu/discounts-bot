@@ -3,7 +3,7 @@
 discounts-bot: separate projects in one repo, each with its own manifest and lockfile, run with
 Docker Compose through `make`. No domain yet: add it following the skills.
 
-- `backend/`: FastAPI plus a scraping worker with a Telegram bot (httpx, selectolax, Playwright, aiogram), with uv
+- `backend/`: a scraping worker with a Telegram bot (httpx, Playwright, aiogram), with uv
 
 ## Commands
 
@@ -53,10 +53,10 @@ tests → the structure skill's review checklist → report in two or three line
 - **Dependencies are installed in containers**, with `make add-<folder>` or `make lock`.
 - **`.claude/settings*.json` and `.claude/hooks/` are edited by the user by hand.**
 - **Comments in English, short, saying why.**
-- **FastAPI plus a scraping worker with a Telegram bot (httpx, selectolax, Playwright, aiogram), with uv:** pyright runs in strict mode with `# type: ignore` disabled: validate untyped data with Pydantic instead of casting; never add `# noqa` or `# pyright: ignore`.
-- **FastAPI plus a scraping worker with a Telegram bot (httpx, selectolax, Playwright, aiogram), with uv:** Every model is re-exported from `backend/src/persistency/models/__init__.py`, or Alembic does not see it and generates an empty migration.
-- **FastAPI plus a scraping worker with a Telegram bot (httpx, selectolax, Playwright, aiogram), with uv:** A store is a `StoreScraper` in `backend/src/scraping/stores/`, listed in `STORES`: it returns `ScrapedProduct`s and never touches the database, the bot or another store.
-- **FastAPI plus a scraping worker with a Telegram bot (httpx, selectolax, Playwright, aiogram), with uv:** Scrape politely: one store at a time, the shared HTTP client, the browser service only when plain HTTP cannot read the store.
+- **A scraping worker with a Telegram bot (httpx, Playwright, aiogram), with uv:** pyright runs in strict mode with `# type: ignore` disabled: validate untyped data with Pydantic instead of casting; never add `# noqa` or `# pyright: ignore`.
+- **A scraping worker with a Telegram bot (httpx, Playwright, aiogram), with uv:** Every model is re-exported from `backend/src/persistency/models/__init__.py`, or Alembic does not see it and generates an empty migration.
+- **A scraping worker with a Telegram bot (httpx, Playwright, aiogram), with uv:** A store is a `StoreScraper` in `backend/src/scraping/stores/`, listed in `STORES`: it returns `ScrapedProduct`s and never touches the database, the bot or another store.
+- **A scraping worker with a Telegram bot (httpx, Playwright, aiogram), with uv:** Scrape politely: one store at a time, the shared HTTP client, the browser service only when plain HTTP cannot read the store.
 
 ## Environment
 
