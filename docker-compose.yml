@@ -9,12 +9,16 @@ services:
       POSTGRES_USER: ${DB_USER:?set DB_USER in .env}
       POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
       POSTGRES_DB: ${DB_NAME:?set DB_NAME in .env}
+    # Local only: on any network the laptop joins, an open port is an open database.
     ports:
-      - "${DB_PORT:-5433}:5432"
+      - "127.0.0.1:${DB_PORT:-5433}:5432"
     volumes:
       # Postgres 18+ keeps its data under /var/lib/postgresql/<major>/: mount the parent.
       - database-data:/var/lib/postgresql
       - ./docker/database:/docker-entrypoint-initdb.d:ro
+      # make backup and make restore: the scripts, and where the dumps land on the host.
+      - ./docker/database-tools:/scripts:ro
+      - ./backups:/backups
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
       interval: 5s
@@ -99,6 +103,9 @@ services:
       context: ./backend
       target: dev
     command: ["python", "-m", "src.worker"]
+    # Comes back after a crash or a Docker restart; init forwards SIGTERM so docker stop is quick.
+    restart: unless-stopped
+    init: true
     environment:
       <<: *backend-env
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
@@ -121,12 +128,12 @@ services:
         condition: service_healthy
       migrations:
         condition: service_completed_successfully
-      browser:
-        condition: service_healthy
 
   # A real Chromium for the stores that need JavaScript or turn plain HTTP away; the worker
-  # connects to it over WebSocket, so the backend image carries no browser.
+  # connects to it over WebSocket, so the backend image carries no browser. No store needs it
+  # today (the VTEX ones read JSON), so it is off by default: docker compose --profile browser up.
   browser:
+    profiles: [browser]
     image: mcr.microsoft.com/playwright:v1.65.1-noble
     init: true
     user: pwuser

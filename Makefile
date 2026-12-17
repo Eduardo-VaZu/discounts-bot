@@ -6,13 +6,16 @@
 RUN := docker compose run --rm $(if $(CI),-T)
 
 .DEFAULT_GOAL := help
-.PHONY: help up down clean build logs ps test sh-backend lint typecheck test-unit test-int migrate migration-generate migration-check lock-backend add-backend lock bmad
+.PHONY: help up down clean backup restore build-images build logs ps test sh-backend lint typecheck test-unit test-int migrate migration-generate migration-check lock-backend add-backend lock bmad
 
 help:
 	$(info descuentos - targets:)
 	$(info   make up                    build and start everything in the background)
 	$(info   make down                  stop the containers, keep the data)
-	$(info   make clean                 stop and DELETE the database volume)
+	$(info   make clean confirm=yes     stop and DELETE the database volume: make backup first)
+	$(info   make backup                dump the database to backups/<file>.dump: file=name, default descuentos)
+	$(info   make restore file=<name>   load backups/<name>.dump into the database, replacing it)
+	$(info   make build-images          build the prod and migration images, as CI does)
 	$(info   make build                 rebuild the images: after a manifest, Dockerfile or config change)
 	$(info   make logs                  follow the logs of every service)
 	$(info   make ps                    list the containers)
@@ -36,8 +39,21 @@ up:
 down:
 	docker compose down
 
+# The data lives only in that volume: asking for it by name stops a stray `make clean`.
 clean:
+	$(if $(filter yes,$(confirm)),,$(error make clean DELETES the database volume. Run make backup first, then make clean confirm=yes))
 	docker compose down -v --remove-orphans
+
+backup:
+	docker compose exec -T database sh /scripts/backup.sh $(or $(file),descuentos)
+
+restore:
+	$(if $(file),,$(error usage: make restore file=<name>, for backups/<name>.dump))
+	docker compose exec -T database sh /scripts/restore.sh $(file)
+
+build-images:
+	docker build --target prod -t descuentos-backend:prod backend
+	docker build --target migration -t descuentos-backend:migration backend
 
 build:
 	docker compose build

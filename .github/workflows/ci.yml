@@ -27,3 +27,4 @@ jobs:
       - run: make test-unit
       - run: make test-int
       - run: make migration-check
+      - run: make build-images

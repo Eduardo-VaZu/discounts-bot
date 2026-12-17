@@ -36,8 +36,12 @@ database   healthcheck pg_isready
 - A check uses what the image already has (`python`, `node`, `wget`), never an installed `curl`,
   and `127.0.0.1`, not `localhost`, which can resolve to `::1` while the server listens on IPv4.
 - `database` has a healthcheck, and its init script creates `<DB_NAME>_test` beside the app
-  database (only when the volume is empty: `make clean` then `make up` to rerun it).
-- `pgadmin` is bound to `127.0.0.1` only, keep it that way: it can open the database. Its server
+  database (only when the volume is empty: `make backup`, then `make clean confirm=yes` and
+  `make up` to rerun it).
+- `database` and `pgadmin` are bound to `127.0.0.1` only, keep it that way: they can open the
+  database. `make backup` writes `backups/<file>.dump` (git-ignored) with `docker/database-tools`;
+  `make restore file=<name>` loads it. `make clean` refuses without `confirm=yes`.
+- `pgadmin` is the one that can open the database. Its server
   list comes from the inline `pgadmin-servers` config, read only on its first start with an empty
   volume: a change there needs `docker compose down` and removing the `pgadmin-data` volume.
 - `migrations` is one-shot; the worker waits for `service_completed_successfully`.
@@ -90,15 +94,17 @@ No absolute paths, no host shell scripts: the Makefile calls `docker compose` an
 
 ```
 migrations
-  └─ worker    healthcheck: /tmp/worker-heartbeat touched in the last 90 s
-browser        healthcheck: port 3000 accepts connections (the worker waits for it)
+  └─ worker    healthcheck: python -m src.healthcheck (heartbeat and last finished round)
+browser        profile `browser`, off by default: no store uses it (the worker does not wait)
 ```
 
 - `backend` is not a server: a service of the `tools` profile, the image `make lint`, `test-*` and
   `migrate` run in. `make up` never starts it.
 - `worker` is the backend image running `python -m src.worker`: the scraping rounds and the
   Telegram bot. It has no port and no reload: after a code change, `docker compose restart worker`.
-- `browser` is `mcr.microsoft.com/playwright:v1.65.1-noble` running `playwright run-server`; the
+  It restarts by itself (`restart: unless-stopped`, `init: true`).
+- `browser` (start it with `docker compose --profile browser up`) is
+  `mcr.microsoft.com/playwright:v1.65.1-noble` running `playwright run-server`; the
   worker reaches it at `BROWSER_WS_ENDPOINT` (`ws://browser:3000/`). Its version and the Python
   `playwright` package's must match: move them together. The first start downloads the server
   with `npx`, so it needs the network.
