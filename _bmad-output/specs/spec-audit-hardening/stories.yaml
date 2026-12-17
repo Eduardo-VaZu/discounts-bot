@@ -1,0 +1,89 @@
+- id: "1"
+  title: Record each offer as sent and stop a refused topic's batch
+  description: >-
+    Make publish_topic_offers record every offer right after Telegram accepts
+    it and stop the topic's batch at its first refusal, as CAP-1 says.
+  spec_checkpoint: true
+  done_checkpoint: true
+  invoke_dev_with: >-
+    The proof is an integration test with the real database and a notifier that
+    fails on the second of three offers; the existing worker tests that fake
+    every handler are not enough. Keep tell_drops as it is.
+- id: "2"
+  title: Serialize publishing per topic
+  description: >-
+    Put one lock per topic around select, send and record, shared by the round
+    and fill_topic, as CAP-2 says.
+  spec_checkpoint: true
+  invoke_dev_with: >-
+    Builds on story 1: recording is already per offer. The test runs the round
+    and fill_topic for one topic at once with a quota of 3 and 5 candidates.
+- id: "3"
+  title: A failing batch or listing does not abort the round
+  description: >-
+    Isolate failures per batch in scrape_round and per listing and chunk in
+    VtexScraper, and retry 429, 5xx and timeouts with backoff, as CAP-3 says.
+  invoke_dev_with: >-
+    Catch narrow errors (HTTPError, ValidationError, KeyError, ValueError), never
+    a bare Exception around data writes. Backoff slows the walk down, it adds no
+    parallel requests. Honour Retry-After.
+- id: "4"
+  title: Round time limit, healthcheck and round logs
+  description: >-
+    Wrap each round in a timeout, make the healthcheck read the last completed
+    round, and log stores, durations and offers per round, as CAP-4 says.
+  invoke_dev_with: >-
+    Set httpx logging to WARNING and give the log format a timestamp. The laptop
+    suspends: judge the last completed round by a wall-clock file time, not by a
+    monotonic clock. Add tests for scrape_forever.
+- id: "5"
+  title: Close the offer lifecycle
+  description: >-
+    Let an ended offer be published again, end an offer whose product is missing
+    from 3 consecutive re-reads, and mark an offer ended only after its message
+    was edited, as CAP-5 says.
+  spec_checkpoint: true
+  done_checkpoint: true
+  invoke_dev_with: >-
+    Adds a miss counter to sent_offer: use the migrations skill, read the file,
+    run make migration-check. Real-database tests, not fakes. Republishing must
+    also edit or end the previous message of the product instead of orphaning it.
+- id: "6"
+  title: Bot input safety and access
+  description: >-
+    Escape wildcards in /buscar, make category buttons list their own
+    department, keep callbacks and messages inside Telegram limits, and reject
+    every chat when TELEGRAM_CHAT_IDS is empty, as CAP-6 and CAP-10 say.
+  invoke_dev_with: >-
+    Cut callback data by UTF-8 bytes, not characters, or use a short id. CAP-10
+    changes behaviour at deploy: tell the user to check that the root env file
+    lists the chat ids first; never read it.
+- id: "7"
+  title: Fast Excel export that never cuts a sheet silently
+  description: >-
+    Build the workbook in linear time, bound its memory, say when the limit
+    cuts it or split it, and run one export per chat at a time, as CAP-7 says.
+  invoke_dev_with: >-
+    Do not call sheet.max_row inside the row loop; consider write-only mode.
+    Measure 100,000 rows in the container and record time and memory.
+- id: "8"
+  title: Operations hardening
+  description: >-
+    Add a restart policy and init to the worker, bind the database to
+    127.0.0.1, add make backup and restore with a confirmation on make clean,
+    and build the prod and migration targets in CI, as CAP-8 says.
+  spec_checkpoint: true
+  done_checkpoint: true
+  invoke_dev_with: >-
+    Also take the browser service out of the worker's depends_on (a profile or
+    delete it with browser.py), since no store uses it. The Claude settings and
+    hooks folders are edited by the user by hand: say so if anything needs a
+    change there. Applying it needs make up, which restarts the worker.
+- id: "9"
+  title: Keep license names out of offers and fix the docs
+  description: >-
+    Exclude license-like product names from the topics even outside Software
+    and correct the docs that still name FastAPI and selectolax, as CAP-9 says.
+  invoke_dev_with: >-
+    Match on the name with a short list of words (licencia, antivirus, windows,
+    office) and test the two real examples. Close deferred-work.md item 1.
