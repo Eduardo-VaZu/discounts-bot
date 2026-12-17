@@ -42,3 +42,13 @@ def test_a_category_word_matches_inside_the_path_ignoring_case() -> None:
 
 def test_a_product_without_discount_is_in_no_topic() -> None:
     assert not topic_takes(topic(1, 99), product("100"))
+
+
+def test_software_licenses_are_in_no_topic() -> None:
+    # Third-party sellers list license keys at 70% off; they are not offers worth publishing.
+    for category in ("Tecnología/Cómputo/Software", "Tecnología/Computo/Software"):
+        assert not topic_takes(topic(1, 99), product("10", category))
+        assert not topic_takes(topic(categories=["tecnolog"]), product("10", category))
+    # Only the software category: its neighbours and look-alikes stay.
+    assert topic_takes(topic(1, 99), product("10", "Tecnología/Cómputo/Laptops"))
+    assert topic_takes(topic(1, 99), product("10", "Software Libre/Libros"))
