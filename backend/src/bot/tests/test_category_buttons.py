@@ -66,13 +66,16 @@ async def test_pressing_a_category_shows_its_offers_one_by_one_with_the_excel_bu
     callback, answer = press()
     search, notifier = AsyncMock(return_value=[offer("A")]), FakeNotifier()
 
-    await show_offers(callback, ShowOffers(name="Bebidas"), search, notifier)
+    await show_offers(callback, ShowOffers(name="Bebidas", department=True), search, notifier)
 
     callback.answer.assert_awaited_once()
-    search.assert_awaited_once_with(SearchDiscountedProductsQuery(category="Bebidas"))
+    # The button lists its own department, the one its count counted.
+    search.assert_awaited_once_with(
+        SearchDiscountedProductsQuery(category="Bebidas", department=True)
+    )
     assert notifier.texts == [(55, None, offer_text(offer("A")))]
     answer.assert_awaited_once_with(
-        excel_prompt_text("Bebidas"), reply_markup=excel_keyboard("Bebidas")
+        excel_prompt_text("Bebidas"), reply_markup=excel_keyboard("Bebidas", department=True)
     )
 
 
@@ -80,9 +83,10 @@ async def test_pressing_the_excel_button_sends_that_category_as_a_workbook() -> 
     callback, _ = press()
     search = AsyncMock(return_value=[offer("A")])
 
-    await show_excel(callback, ShowExcel(name="Bebidas"), search)
+    await show_excel(callback, ShowExcel(name="Bebidas", department=True), search)
 
     assert search.call_args.args[0].category == "Bebidas"
+    assert search.call_args.args[0].department
     sent = callback.message.answer_document.call_args.args[0]
     assert sent.filename == "ofertas-bebidas.xlsx"
 

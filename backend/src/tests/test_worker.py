@@ -995,3 +995,10 @@ async def test_a_round_with_no_open_offer_counts_nothing(monkeypatch: pytest.Mon
     await worker.scrape_round(RecordingNotifier(), (CHAT,))
 
     assert misses == []
+
+
+def test_an_empty_chat_list_is_warned_at_startup(caplog: pytest.LogCaptureFixture) -> None:
+    worker.warn_if_nobody_is_allowed([])
+    worker.warn_if_nobody_is_allowed([CHAT])
+
+    assert caplog.text.count("TELEGRAM_CHAT_IDS is empty") == 1

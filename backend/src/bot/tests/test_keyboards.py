@@ -15,8 +15,8 @@ def test_each_category_is_a_button_with_its_offers_that_shows_them() -> None:
     )
 
     assert buttons(keyboard) == [
-        ("Bebidas (194)", ShowOffers(name="Bebidas").pack()),
-        ("Packs (62)", ShowOffers(name="Packs").pack()),
+        ("Bebidas (194)", ShowOffers(name="Bebidas", department=True).pack()),
+        ("Packs (62)", ShowOffers(name="Packs", department=True).pack()),
     ]
 
 
@@ -35,6 +35,24 @@ def test_a_long_name_is_cut_so_telegram_accepts_the_button() -> None:
 
     assert len(data.encode()) <= 64
     assert name.startswith(ShowOffers.unpack(data).name)
+
+
+def test_a_name_of_emoji_still_fits_in_64_bytes_and_still_unpacks() -> None:
+    name = "🛒" * 30  # four bytes each: 30 characters are 120 bytes
+
+    (_, data), *_ = buttons(categories_keyboard([CategoryContract(name=name, offers=1)]))
+    ((_, excel_data),) = buttons(excel_keyboard(name))
+
+    assert len(data.encode()) <= 64
+    assert len(excel_data.encode()) <= 64
+    assert name.startswith(ShowOffers.unpack(data).name)
+    assert name.startswith(ShowExcel.unpack(excel_data).name)
+
+
+def test_the_excel_button_of_a_department_keeps_that_it_is_one() -> None:
+    ((_, data),) = buttons(excel_keyboard("Bebidas", department=True))
+
+    assert ShowExcel.unpack(data) == ShowExcel(name="Bebidas", department=True)
 
 
 def test_the_excel_button_asks_for_that_category() -> None:

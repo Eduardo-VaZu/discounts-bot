@@ -104,7 +104,11 @@ async def show_offers(
     await callback.answer()  # stops the spinner on the button
     if isinstance(callback.message, Message):
         await send_offers(
-            callback.message, callback_data.name, search_discounted_products, notifier
+            callback.message,
+            callback_data.name,
+            search_discounted_products,
+            notifier,
+            callback_data.department,
         )
 
 
@@ -116,7 +120,12 @@ async def show_excel(
 ) -> None:
     await callback.answer()
     if isinstance(callback.message, Message):
-        await send_excel(callback.message, callback_data.name, search_discounted_products)
+        await send_excel(
+            callback.message,
+            callback_data.name,
+            search_discounted_products,
+            callback_data.department,
+        )
 
 
 @router.message(Command("ofertas"))
@@ -145,14 +154,19 @@ async def send_offers(
     category: str,
     search_discounted_products: SearchDiscountedProducts,
     notifier: Notifier,
+    department: bool = False,
 ) -> None:
-    products = await search_discounted_products(SearchDiscountedProductsQuery(category=category))
+    products = await search_discounted_products(
+        SearchDiscountedProductsQuery(category=category, department=department)
+    )
     if not products:
         await message.answer(no_offers_in_category_text())
         return
     await reply_with_offers(notifier, message, products)
     # The Excel is the way to the rest: it comes after the last offer, where the eyes end.
-    await message.answer(excel_prompt_text(category), reply_markup=excel_keyboard(category))
+    await message.answer(
+        excel_prompt_text(category), reply_markup=excel_keyboard(category, department)
+    )
 
 
 async def reply_with_offers(
@@ -165,10 +179,15 @@ async def reply_with_offers(
 
 
 async def send_excel(
-    message: Message, category: str, search_discounted_products: SearchDiscountedProducts
+    message: Message,
+    category: str,
+    search_discounted_products: SearchDiscountedProducts,
+    department: bool = False,
 ) -> None:
     """The offers of a category, or of every category when it is empty, as a workbook."""
-    query = SearchDiscountedProductsQuery(category=category, limit=EXCEL_MAX_OFFERS)
+    query = SearchDiscountedProductsQuery(
+        category=category, limit=EXCEL_MAX_OFFERS, department=department
+    )
     products = await search_discounted_products(query)
     if not products:
         await message.answer(no_offers_saved_text())

@@ -30,18 +30,27 @@ class ProductRepositoryAdapter(BaseRepositoryAdapter[Product], ProductRepository
     async def search(self, text: str, limit: int) -> list[Product]:
         statement = (
             select(Product)
-            .where(col(Product.name).icontains(text), fresh())
+            .where(col(Product.name).icontains(text, autoescape=True), fresh())
             .order_by(col(Product.price))
             .limit(limit)
         )
         return list((await self._session.exec(statement)).all())
 
-    async def search_discounted(self, category: str, limit: int) -> list[Product]:
+    async def search_discounted(
+        self, category: str, limit: int, department: bool = False
+    ) -> list[Product]:
         percentage_off = (col(Product.list_price) - col(Product.price)) / col(Product.list_price)
+        # A department is the first part of the path, as /categorias counts it; any other text is
+        # looked for anywhere in the path.
+        matches = (
+            func.lower(func.split_part(col(Product.category), "/", 1)) == category.lower()
+            if department
+            else col(Product.category).icontains(category, autoescape=True)
+        )
         statement = (
             select(Product)
             .where(
-                col(Product.category).icontains(category),
+                matches,
                 col(Product.list_price) > col(Product.price),
                 fresh(),
             )

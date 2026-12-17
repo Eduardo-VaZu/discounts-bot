@@ -16,5 +16,7 @@ class SearchDiscountedProductsHandler(
         self._products = products
 
     async def handle(self, message: SearchDiscountedProductsQuery) -> list[ProductContract]:
-        found = await self._products.search_discounted(message.category, message.limit)
+        found = await self._products.search_discounted(
+            message.category, message.limit, message.department
+        )
         return [to_product_contract(p) for p in found]

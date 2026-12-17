@@ -101,6 +101,27 @@ def topic_saved_text(topic: TopicContract) -> str:
     return f"Listo:\n{topic_line(topic)}"
 
 
+# What one Telegram message holds.
+TELEGRAM_TEXT_LIMIT = 4096
+
+
+def split_text(text: str, limit: int = TELEGRAM_TEXT_LIMIT) -> list[str]:
+    """The text in messages of at most `limit` characters, cut between lines; one line longer
+    than the limit is cut where it must be."""
+    parts: list[str] = []
+    current = ""
+    for line in text.split("\n"):
+        for start in range(0, max(len(line), 1), limit):
+            piece = line[start : start + limit]
+            if current and len(current) + 1 + len(piece) > limit:
+                parts.append(current)
+                current = piece
+            else:
+                current = f"{current}\n{piece}" if current else piece
+    parts.append(current)
+    return parts
+
+
 def topics_text(topics: Sequence[TopicContract]) -> str:
     if not topics:
         return "Este chat no tiene temas todavía: crea uno con /tema crear 80-99 Tecno: tecnologia"

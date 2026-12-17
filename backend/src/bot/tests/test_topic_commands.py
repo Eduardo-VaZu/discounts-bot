@@ -390,3 +390,22 @@ async def test_base_is_for_administrators_only() -> None:
 
     f.nothing_was_changed()
     assert f.answer == admins_only_text()
+
+
+async def test_temas_with_many_long_topics_is_sent_as_several_messages_under_the_limit() -> None:
+    message = AsyncMock()
+    message.chat.id = CHAT
+    long_topics = [
+        saved(thread_id=n).model_copy(
+            update={"categories": [f"categoria{n}-{i}" for i in range(15)]}
+        )
+        for n in range(20)
+    ]
+    list_topics = AsyncMock(return_value=long_topics)
+
+    await topics(message, list_topics)
+
+    sent = [c.args[0] for c in message.answer.await_args_list]
+    assert len(sent) > 1
+    assert all(len(text) <= 4096 for text in sent)
+    assert "\n".join(sent) == topics_text(long_topics)

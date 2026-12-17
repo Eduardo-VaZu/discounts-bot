@@ -17,6 +17,7 @@ from src.bot.messages import (
     admins_only_text,
     base_topics_text,
     not_a_forum_text,
+    split_text,
     topic_failed_text,
     topic_gone_text,
     topic_not_found_text,
@@ -84,7 +85,9 @@ async def topic(
 
 @router.message(Command("temas"))
 async def topics(message: Message, list_topics: ListTopics) -> None:
-    await message.answer(topics_text(await list_topics(ListTopicsQuery(chat_id=message.chat.id))))
+    text = topics_text(await list_topics(ListTopicsQuery(chat_id=message.chat.id)))
+    for part in split_text(text):
+        await message.answer(part)
 
 
 async def is_admin(message: Message, bot: Bot) -> bool:

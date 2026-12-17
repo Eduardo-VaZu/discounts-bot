@@ -344,3 +344,62 @@ async def test_the_sync_still_finds_a_product_not_read_for_a_week_and_it_comes_b
 
     found = await search_products_handler(session).handle(SearchProductsQuery("televisor"))
     assert [p.name for p in found] == ["Televisor"]
+
+
+async def test_search_treats_percent_and_underscore_literally(session: AsyncSession) -> None:
+    await sync_products_handler(session).handle(
+        SyncProductsCommand(
+            [
+                scraped("10", name="Cable 100% cobre"),
+                scraped("10", name="Cable 1000 cobre"),
+                scraped("10", name="Pack_A"),
+                scraped("10", name="PackXA"),
+            ]
+        )
+    )
+
+    percent = await search_products_handler(session).handle(SearchProductsQuery("100%"))
+    underscore = await search_products_handler(session).handle(SearchProductsQuery("Pack_A"))
+
+    assert [p.name for p in percent] == ["Cable 100% cobre"]
+    assert [p.name for p in underscore] == ["Pack_A"]
+
+
+async def test_an_offers_search_treats_percent_literally(session: AsyncSession) -> None:
+    await sync_products_handler(session).handle(
+        SyncProductsCommand(
+            [
+                scraped("5", name="a", list_price="10", category="Ofertas 100%/Varios"),
+                scraped("5", name="b", list_price="10", category="Ofertas 1000/Varios"),
+            ]
+        )
+    )
+
+    assert await offers(session, "100%") == ["a"]
+
+
+async def test_a_department_button_lists_its_own_department_and_no_other_with_its_name(
+    session: AsyncSession,
+) -> None:
+    await sync_products_handler(session).handle(
+        SyncProductsCommand(
+            [
+                scraped("5", name="own", list_price="10", category="Hogar/Cocina"),
+                scraped(
+                    "5", name="inside", list_price="10", category="Tecnologia/Hogar inteligente"
+                ),
+                scraped("5", name="other", list_price="10", category="Hogar y Muebles/Sala"),
+            ]
+        )
+    )
+
+    found = await search_discounted_products_handler(session).handle(
+        SearchDiscountedProductsQuery("hogar", 10, department=True)
+    )
+    counts = {
+        c.name: c.offers
+        for c in await list_categories_handler(session).handle(ListCategoriesQuery())
+    }
+
+    assert [p.name for p in found] == ["own"]
+    assert counts["Hogar"] == len(found)  # the number on the button is the list it opens

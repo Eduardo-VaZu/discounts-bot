@@ -1,4 +1,4 @@
-from src.bot.messages import topic_saved_text, topics_text
+from src.bot.messages import TELEGRAM_TEXT_LIMIT, split_text, topic_saved_text, topics_text
 from src.use_cases.topics import TopicContract
 
 
@@ -29,3 +29,23 @@ def test_a_chat_without_topics_says_how_to_make_one() -> None:
 
 def test_saving_a_topic_says_its_thread_so_it_can_be_edited() -> None:
     assert "45" in topic_saved_text(topic(45, ["tecnologia"]))
+
+
+def test_a_text_under_the_limit_is_one_message() -> None:
+    assert split_text("a\nb") == ["a\nb"]
+
+
+def test_a_long_list_is_split_between_lines_under_the_telegram_limit() -> None:
+    lines = [f"{n} " + "x" * 300 for n in range(40)]
+
+    parts = split_text("\n".join(lines))
+
+    assert len(parts) > 1
+    assert all(len(part) <= TELEGRAM_TEXT_LIMIT for part in parts)
+    assert "\n".join(parts) == "\n".join(lines)  # no line is cut or lost
+
+
+def test_a_single_line_over_the_limit_is_cut() -> None:
+    parts = split_text("y" * (TELEGRAM_TEXT_LIMIT + 10))
+
+    assert [len(part) for part in parts] == [TELEGRAM_TEXT_LIMIT, 10]

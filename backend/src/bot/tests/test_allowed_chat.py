@@ -11,8 +11,9 @@ def press_in(chat_id: int) -> CallbackQuery:
     return CallbackQuery.model_construct(message=message_from(chat_id))
 
 
-async def test_with_no_list_every_chat_is_allowed() -> None:
-    assert await allowed_chat(message_from(5), []) is True
+async def test_with_no_list_no_chat_is_allowed() -> None:
+    assert await allowed_chat(message_from(5), []) is False
+    assert await allowed_chat(press_in(5), []) is False
 
 
 async def test_a_listed_chat_is_allowed() -> None:

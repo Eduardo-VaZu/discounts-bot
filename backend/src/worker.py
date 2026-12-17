@@ -415,6 +415,11 @@ def dispatcher_data(
     }
 
 
+def warn_if_nobody_is_allowed(allowed: Sequence[int]) -> None:
+    if not allowed:
+        logger.warning("TELEGRAM_CHAT_IDS is empty: the bot answers no chat, so no topic is made")
+
+
 async def main() -> None:
     settings = get_settings()
     configure_logging(settings.log_level)
@@ -428,6 +433,7 @@ async def main() -> None:
         await asyncio.gather(heartbeat(), scrape_forever(LogNotifierAdapter(), interval, (), limit))
         return
     allowed = settings.telegram_chat_ids
+    warn_if_nobody_is_allowed(allowed)
     # The chats of the list get the price changes with no /start; saving them again is harmless.
     for chat_id in allowed:
         await subscribe_chat(SubscribeChatCommand(chat_id=chat_id))

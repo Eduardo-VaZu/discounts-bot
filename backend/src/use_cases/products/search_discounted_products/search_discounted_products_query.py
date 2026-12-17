@@ -5,3 +5,5 @@ from dataclasses import dataclass
 class SearchDiscountedProductsQuery:
     category: str
     limit: int = 10
+    # `category` is a whole department (the first part of the path), not text to look for.
+    department: bool = False
