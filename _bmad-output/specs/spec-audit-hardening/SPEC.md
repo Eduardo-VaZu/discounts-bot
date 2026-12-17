@@ -19,7 +19,7 @@ A pain to solve. The bot now scrapes three stores and publishes about 100 offers
   - **success:** An integration test with the real database and a notifier that fails on the second offer of three records exactly the first, and the next selection returns the other two. A test with a topic whose every send fails shows the batch stops after the third refusal and costs three paced sends, not twenty; one refused offer between accepted ones does not stop the batch.
 
 - **CAP-2**
-  - **intent:** Publishing is serialized per topic, so the round and `/tema` create, edit and resume never publish the same offer twice or go past `max_per_hour`.
+  - **intent:** Publishing is serialized, so the round and `/tema` create, edit and resume never publish the same offer twice or go past `max_per_hour`.
   - **success:** A test that runs the round's publish and `fill_topic` for the same topic at once, with a quota of 3 and 5 candidates, sends 3 messages in total and no product twice.
 
 - **CAP-3**
