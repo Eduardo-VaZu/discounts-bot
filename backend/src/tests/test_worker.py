@@ -482,8 +482,7 @@ async def test_the_price_drops_are_told_even_when_the_topic_step_fails(
     notifier = RecordingNotifier()
     notifier.chats = [42]
 
-    with pytest.raises(RuntimeError):
-        await worker.scrape_round(notifier, ())
+    await worker.scrape_round(notifier, ())
 
     # The price change is already saved and is not detected again: its message must not be lost.
     assert notifier.topic_texts == [(42, None, offer_text(CONTRACT, Decimal(20)))]
@@ -774,3 +773,48 @@ async def test_a_batch_that_fails_does_not_keep_publishing_locked(
     await asyncio.wait_for(worker.fill_topic(notifier, (CHAT,), CHAT, THREAD), timeout=1)
 
     assert notifier.topic_texts == [(CHAT, THREAD, offer_text(CONTRACT))]
+
+
+class FailsOnce:
+    """A sync step that raises on its first batch, like a database that blinked."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def handle(self, _command: SyncProductsCommand) -> list[PriceChange]:
+        self.calls += 1
+        if self.calls == 1:
+            raise RuntimeError("database blinked")
+        return []
+
+
+async def test_a_batch_that_fails_costs_that_batch_and_not_the_round(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    reread_asked: list[dict[str, list[str]]] = []
+    round_with(
+        monkeypatch,
+        open_offers={"plazavea": ["9"]},
+        reread=[SCRAPED.model_copy(update={"sku": "9"})],
+        reread_asked=reread_asked,
+    )
+    syncing = FailsOnce()
+
+    def sync_step(_session: object) -> FailsOnce:
+        return syncing
+
+    monkeypatch.setattr(worker, "sync_products_handler", sync_step)
+
+    async def two_batches(_stores: object, _http: object) -> AsyncIterator[list[ScrapedProduct]]:
+        yield [SCRAPED]
+        yield [SCRAPED.model_copy(update={"sku": "2"})]
+
+    monkeypatch.setattr(worker, "scrape_all", two_batches)
+    notifier = RecordingNotifier()
+
+    await worker.scrape_round(notifier, (CHAT,))
+
+    assert syncing.calls == 3  # the failed batch, the next one and the re-read
+    assert len(notifier.topic_texts) == 2  # the second batch and the re-read published
+    assert reread_asked == [{"plazavea": ["9"]}]
+    assert "1 batch failed" in caplog.text

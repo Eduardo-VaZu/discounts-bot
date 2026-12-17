@@ -1,9 +1,10 @@
 from decimal import Decimal
 from typing import Any
 
-from httpx import AsyncClient, MockTransport, Request, Response
+import pytest
+from httpx import AsyncClient, MockTransport, ReadTimeout, Request, Response
 
-from src.scraping.stores.vtex import VtexScraper
+from src.scraping.stores.vtex import StoreUnavailable, VtexScraper
 from src.use_cases.products.sync_products import ScrapedProduct
 
 BASE_URL = "https://www.plazavea.com.pe"
@@ -21,6 +22,10 @@ TREE: list[dict[str, Any]] = [
 ]
 
 
+async def no_sleep(_seconds: float) -> None:
+    """The pauses between requests and between retries are not waited for in a test."""
+
+
 def scraper(pages_per_department: int | None = None) -> VtexScraper:
     return VtexScraper(
         "plazavea",
@@ -28,6 +33,7 @@ def scraper(pages_per_department: int | None = None) -> VtexScraper:
         pause_seconds=0,
         internal_departments=INTERNAL,
         pages_per_department=pages_per_department,
+        sleep=no_sleep,
     )
 
 
@@ -432,3 +438,187 @@ async def test_a_listing_with_no_category_is_not_reread() -> None:
     batches = await reread({"1": bare, "2": product("2", 7, 10)}, ["1", "2"])
 
     assert [[p.sku for p in b] for b in batches] == [["2"]]
+
+
+def retrying(sleeps: list[float]) -> VtexScraper:
+    async def sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+
+    return VtexScraper(
+        "plazavea", BASE_URL, pause_seconds=0, internal_departments=INTERNAL, sleep=sleep
+    )
+
+
+def scripted(
+    answers: dict[str, list[Response | Exception]],
+    seen: list[Request] | None = None,
+    tree: list[dict[str, Any]] | None = None,
+) -> MockTransport:
+    """The store answers each category filter from its own list, in order; the last answer is
+    repeated once the list runs out. An exception is raised like a network failure."""
+    left = {fq: list(items) for fq, items in answers.items()}
+
+    def answer(request: Request) -> Response:
+        if seen is not None:
+            seen.append(request)
+        if "category/tree" in request.url.path:
+            return Response(200, json=TREE if tree is None else tree)
+        queue = left.get(request.url.params["fq"], [])
+        result = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    return MockTransport(answer)
+
+
+def page(*listings: Any) -> Response:
+    return Response(206, json=list(listings), headers={"resources": f"0-49/{len(listings)}"})
+
+
+def departments(count: int) -> list[dict[str, Any]]:
+    return [{"id": 10 + n, "name": f"Dep{n}", "children": []} for n in range(count)]
+
+
+async def read_all(scraper_: VtexScraper, transport: MockTransport) -> list[ScrapedProduct]:
+    async with AsyncClient(transport=transport) as http:
+        return [p async for batch in scraper_.scrape(http) for p in batch]
+
+
+async def test_a_429_is_retried_after_the_pause_the_store_asks_for() -> None:
+    sleeps: list[float] = []
+    api = scripted(
+        {
+            "C:/2/": [Response(429, headers={"Retry-After": "7"}), page(product("1", 7, 10))],
+            "C:/3/": [page()],
+        }
+    )
+
+    found = await read_all(retrying(sleeps), api)
+
+    assert [p.sku for p in found] == ["1"]
+    assert [s for s in sleeps if s] == [7.0]
+
+
+async def test_a_5xx_is_retried_with_a_growing_pause() -> None:
+    sleeps: list[float] = []
+    api = scripted(
+        {
+            "C:/2/": [Response(503), Response(503), page(product("1", 7, 10))],
+            "C:/3/": [page()],
+        }
+    )
+
+    found = await read_all(retrying(sleeps), api)
+
+    assert [p.sku for p in found] == ["1"]
+    assert [s for s in sleeps if s] == [2.0, 4.0]
+
+
+async def test_a_timeout_is_retried() -> None:
+    api = scripted({"C:/2/": [ReadTimeout("slow"), page(product("1", 7, 10))], "C:/3/": [page()]})
+
+    assert [p.sku for p in await read_all(retrying([]), api)] == ["1"]
+
+
+async def test_a_request_that_keeps_failing_costs_its_department_and_not_the_others() -> None:
+    seen: list[Request] = []
+    api = scripted({"C:/2/": [Response(503)], "C:/3/": [page(product("9", 7, 10))]}, seen)
+
+    found = await read_all(retrying([]), api)
+
+    assert [p.sku for p in found] == ["9"]
+    assert [r.url.params.get("fq") for r in seen].count("C:/2/") == 3  # the three attempts, no more
+
+
+async def test_a_client_error_is_not_retried() -> None:
+    seen: list[Request] = []
+    api = scripted({"C:/2/": [Response(404)], "C:/3/": [page()]}, seen)
+
+    await read_all(retrying([]), api)
+
+    assert [r.url.params.get("fq") for r in seen].count("C:/2/") == 1
+
+
+async def test_a_store_that_fails_three_departments_in_a_row_is_given_up() -> None:
+    seen: list[Request] = []
+    api = scripted(
+        {
+            "C:/10/": [page(product("1", 7, 10))],
+            "C:/11/": [Response(503)],
+            "C:/12/": [Response(503)],
+            "C:/13/": [Response(503)],
+            "C:/14/": [page(product("2", 7, 10))],
+        },
+        seen,
+        departments(5),
+    )
+    got: list[list[ScrapedProduct]] = []
+
+    async with AsyncClient(transport=api) as http:
+        with pytest.raises(StoreUnavailable):
+            async for batch in retrying([]).scrape(http):
+                got.append(batch)
+
+    assert [[p.sku for p in b] for b in got] == [["1"]]  # what was read before is kept
+    assert "C:/14/" not in [r.url.params.get("fq") for r in seen]
+
+
+async def test_a_department_that_reads_resets_the_count_of_failures_in_a_row() -> None:
+    api = scripted(
+        {
+            "C:/10/": [Response(503)],
+            "C:/11/": [page(product("1", 7, 10))],
+            "C:/12/": [Response(503)],
+            "C:/13/": [Response(503)],
+            "C:/14/": [page(product("2", 7, 10))],
+        },
+        tree=departments(5),
+    )
+
+    assert [p.sku for p in await read_all(retrying([]), api)] == ["1", "2"]
+
+
+async def test_a_listing_that_does_not_parse_costs_only_itself() -> None:
+    broken = {"productId": "9"}  # no name, no link, no items
+    api = scripted(
+        {"C:/2/": [page(product("1", 7, 10), broken, product("2", 7, 10))], "C:/3/": [page()]}
+    )
+
+    assert [p.sku for p in await read_all(retrying([]), api)] == ["1", "2"]
+
+
+async def test_a_listing_with_a_price_the_model_refuses_costs_only_itself() -> None:
+    api = scripted(
+        {"C:/2/": [page(product("1", 9.999, 20), product("2", 7, 10))], "C:/3/": [page()]}
+    )
+
+    assert [p.sku for p in await read_all(retrying([]), api)] == ["2"]
+
+
+async def test_an_html_answer_costs_its_department_and_not_the_others() -> None:
+    blocked = Response(200, text="<html>Access denied</html>")
+    api = scripted({"C:/2/": [blocked], "C:/3/": [page(product("9", 7, 10))]})
+
+    assert [p.sku for p in await read_all(retrying([]), api)] == ["9"]
+
+
+async def test_a_page_without_its_total_costs_its_department_and_not_the_others() -> None:
+    no_total = Response(206, json=[product("1", 7, 10)])
+    api = scripted({"C:/2/": [no_total], "C:/3/": [page(product("9", 7, 10))]})
+
+    assert [p.sku for p in await read_all(retrying([]), api)] == ["9"]
+
+
+async def test_a_re_read_chunk_the_store_answers_badly_loses_only_itself() -> None:
+    def answer(request: Request) -> Response:
+        ids = [fq.removeprefix("productId:") for fq in request.url.params.get_list("fq")]
+        if "bad" in ids:
+            return Response(200, text="<html>Access denied</html>")
+        return Response(206, json=[product(i, 7, 10) for i in ids])
+
+    skus = ["bad", *[str(n) for n in range(60)]]
+    async with AsyncClient(transport=MockTransport(answer)) as http:
+        batches = [b async for b in scraper().scrape_products(http, skus)]
+
+    assert [len(b) for b in batches] == [11]

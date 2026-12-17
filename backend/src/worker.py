@@ -193,12 +193,23 @@ async def process_batch(
 
 
 async def scrape_round(notifier: Notifier, allowed: Sequence[int]) -> None:
+    failed: list[int] = []
+
+    async def guarded(products: list[ScrapedProduct]) -> None:
+        """One batch that fails (a database blink, a bad product) costs that batch: the products
+        the next round reads again are saved then, and the rest of this round goes on."""
+        try:
+            await process_batch(notifier, allowed, products)
+        except Exception:
+            failed.append(len(products))
+            logger.exception("a batch of %d products failed, going on", len(products))
+
     async with new_http_client() as http:
         read: set[tuple[str, str]] = set()
         # Each batch is saved as it comes: the bot sees a department as soon as it is read.
         async for products in scrape_all(STORES, http):
             read.update((p.store, p.sku) for p in products)
-            await process_batch(notifier, allowed, products)
+            await guarded(products)
         # A store that reads only the top of each department never meets again a product that
         # left it, so the open offers the walk did not read are asked for one by one.
         async with AsyncSession(get_engine(), expire_on_commit=False) as session:
@@ -210,7 +221,9 @@ async def scrape_round(notifier: Notifier, allowed: Sequence[int]) -> None:
         unread = {store: skus for store, skus in unread.items() if skus}
         if unread:
             async for products in scrape_products_all(STORES, http, unread):
-                await process_batch(notifier, allowed, products)
+                await guarded(products)
+    if failed:
+        logger.warning("round ended with %d batch failed (%d products)", len(failed), sum(failed))
 
 
 async def publish_reports(notifier: Notifier, allowed: Sequence[int]) -> None:

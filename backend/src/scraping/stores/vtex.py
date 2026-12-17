@@ -3,13 +3,13 @@ its price before the discount and its category, so no HTML and no browser are ne
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from decimal import Decimal
 from itertools import batched
 from urllib.parse import quote
 
-from httpx import AsyncClient, HTTPError, Response
-from pydantic import BaseModel, Field, TypeAdapter
+from httpx import AsyncClient, HTTPError, Response, TransportError
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
 from src.scraping.store_scraper import StoreScraper
 from src.use_cases.products.sync_products import ScrapedProduct
@@ -22,6 +22,19 @@ PAGE_SIZE = 50
 QUERY_LIMIT = 2500
 # The lowest minimum of any topic: a capped walk stops at a page with no product this far off.
 MIN_DISCOUNT_PERCENT = 10
+# A store that answers 429 or 5xx is asked again after a pause that doubles; the last attempt's
+# error goes up. A 4xx other than 429 will not change by asking again.
+RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+ATTEMPTS = 3
+BACKOFF_SECONDS = 2.0
+MAX_RETRY_WAIT = 30.0
+# Departments (or re-read chunks) that fail one after another, each already retried: the store
+# is limiting or down, and going on only hits it harder.
+FAILURES_BEFORE_GIVING_UP = 3
+
+
+class StoreUnavailable(Exception):
+    """The store failed several requests in a row after retrying: the round gives it up."""
 
 
 class _Category(BaseModel):
@@ -67,6 +80,7 @@ class VtexScraper(StoreScraper):
         internal_departments: frozenset[str] = frozenset(),
         pause_seconds: float = 0.5,
         pages_per_department: int | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         """`internal_departments`: the store's own plumbing departments, with thousands of
         subcategories and no product to buy. `pages_per_department`: None reads every product;
@@ -76,6 +90,7 @@ class VtexScraper(StoreScraper):
         self._internal_departments = internal_departments
         self._pause_seconds = pause_seconds
         self._pages_per_department = pages_per_department
+        self._sleep = sleep
 
     @property
     def name(self) -> str:
@@ -84,20 +99,29 @@ class VtexScraper(StoreScraper):
     async def scrape(self, http: AsyncClient) -> AsyncIterator[list[ScrapedProduct]]:
         tree = await self._get(http, f"/api/catalog_system/pub/category/tree/{TREE_DEPTH}", {})
         found: dict[str, ScrapedProduct] = {}
+        failed_in_a_row = 0
         for department in TypeAdapter(list[_Category]).validate_json(tree.content):
             if department.name in self._internal_departments:
                 continue
             already = len(found)
-            await self._read_or_log(http, department, [department.id], [department.name], found)
+            ok = await self._read_or_log(
+                http, department, [department.id], [department.name], found
+            )
             # One batch per department: the round saves it before it reads the next, so the
             # offers show up as the round goes and a restart loses one department, not all.
             if len(found) > already:
                 yield list(found.values())[already:]
+            failed_in_a_row = 0 if ok else failed_in_a_row + 1
+            if failed_in_a_row == FAILURES_BEFORE_GIVING_UP:
+                raise StoreUnavailable(
+                    f"{self.name}: {failed_in_a_row} departments failed in a row"
+                )
 
     async def scrape_products(
         self, http: AsyncClient, skus: Sequence[str]
     ) -> AsyncIterator[list[ScrapedProduct]]:
         # A sku is the product id, and VTEX answers every `fq=productId:<id>` it is given.
+        failed_in_a_row = 0
         for chunk in batched(skus, PAGE_SIZE, strict=False):
             found: dict[str, ScrapedProduct] = {}
             try:
@@ -110,12 +134,18 @@ class VtexScraper(StoreScraper):
                         "_to": PAGE_SIZE - 1,
                     },
                 )
-            except HTTPError:
+                listings = self._listings(response.content)
+            except HTTPError, ValueError:
                 logger.exception(
                     "%s: re-reading %d products failed, going on", self.name, len(chunk)
                 )
+                failed_in_a_row += 1
+                if failed_in_a_row == FAILURES_BEFORE_GIVING_UP:
+                    raise StoreUnavailable(
+                        f"{self.name}: {failed_in_a_row} re-read chunks failed in a row"
+                    ) from None
                 continue
-            listings = TypeAdapter(list[_Listing]).validate_json(response.content)
+            failed_in_a_row = 0
             # A listing with no category is left alone: its saved category is not guessed.
             self._collect([entry for entry in listings if entry.categories], [], found)
             if found:
@@ -128,13 +158,17 @@ class VtexScraper(StoreScraper):
         ids: list[int],
         names: list[str],
         found: dict[str, ScrapedProduct],
-    ) -> None:
+    ) -> bool:
         """One failed request costs its category, not the round: the sync never deletes a
-        product, so a partial round is safe and the next one fills the gap."""
+        product, so a partial round is safe and the next one fills the gap. A page the store
+        answers with something that is not its JSON (a block page, no total) fails the same way.
+        Whether the category was read."""
         try:
             await self._read(http, category, ids, names, found)
-        except HTTPError:
+        except HTTPError, ValueError:
             logger.exception("%s: reading %s failed, going on", self.name, "/".join(names))
+            return False
+        return True
 
     async def _read(
         self,
@@ -201,16 +235,47 @@ class VtexScraper(StoreScraper):
         if order is not None:
             params["O"] = order
         response = await self._get(http, "/api/catalog_system/pub/products/search", params)
-        total = int(response.headers["resources"].rsplit("/", 1)[1])
-        return TypeAdapter(list[_Listing]).validate_json(response.content), total
+        # "0-49/312": a missing header leaves "" and int() refuses it, which fails this page.
+        total = int(response.headers.get("resources", "").rsplit("/", 1)[-1])
+        return self._listings(response.content), total
+
+    def _listings(self, content: bytes) -> list[_Listing]:
+        """The listings of an answer. One that does not parse is skipped, not the page."""
+        listings: list[_Listing] = []
+        for entry in TypeAdapter(list[object]).validate_json(content):
+            try:
+                listings.append(_Listing.model_validate(entry))
+            except ValidationError:
+                logger.warning(
+                    "%s: a listing that does not parse was skipped: %.200r", self.name, entry
+                )
+        return listings
 
     async def _get(
         self, http: AsyncClient, path: str, params: Mapping[str, str | int | list[str]]
     ) -> Response:
-        await asyncio.sleep(self._pause_seconds)  # one request at a time, never in a burst
+        for attempt in range(1, ATTEMPTS):
+            await self._sleep(self._pause_seconds)  # one request at a time, never in a burst
+            try:
+                response = await http.get(self._base_url + path, params=params)
+            except TransportError:
+                await self._sleep(self._wait(attempt, None))
+                continue
+            if response.status_code not in RETRY_STATUSES:
+                response.raise_for_status()
+                return response
+            await self._sleep(self._wait(attempt, response.headers.get("Retry-After")))
+        await self._sleep(self._pause_seconds)
         response = await http.get(self._base_url + path, params=params)
         response.raise_for_status()
         return response
+
+    @staticmethod
+    def _wait(attempt: int, retry_after: str | None) -> float:
+        """What the store asks for (seconds), else a pause that doubles with each attempt."""
+        if retry_after is not None and retry_after.isdigit():
+            return min(float(retry_after), MAX_RETRY_WAIT)
+        return BACKOFF_SECONDS * 2 ** (attempt - 1)
 
     @staticmethod
     def _buyable(listing: _Listing) -> tuple[_Item, _Seller] | None:
@@ -236,19 +301,26 @@ class VtexScraper(StoreScraper):
                 continue
             item, seller = chosen
             offer = seller.offer
-            found[listing.product_id] = ScrapedProduct(
-                store=self.name,
-                sku=listing.product_id,
-                name=listing.name,
-                # Some links carry a space, which breaks them in a chat.
-                url=quote(listing.link, safe=":/?&=%#"),
-                category=listing.categories[0].strip("/")
-                if listing.categories
-                else "/".join(names),
-                image_url=quote(item.images[0].url, safe=":/?&=%#") if item.images else None,
-                cart_url=f"{self._base_url}/checkout/cart/add?sku={quote(item.item_id)}"
-                f"&qty=1&seller={quote(seller.seller_id)}&sc=1",
-                price=offer.price,
-                # A missing or lower regular price means no discount, never a negative one.
-                list_price=max(offer.list_price, offer.price),
-            )
+            try:
+                found[listing.product_id] = ScrapedProduct(
+                    store=self.name,
+                    sku=listing.product_id,
+                    name=listing.name,
+                    # Some links carry a space, which breaks them in a chat.
+                    url=quote(listing.link, safe=":/?&=%#"),
+                    category=listing.categories[0].strip("/")
+                    if listing.categories
+                    else "/".join(names),
+                    image_url=quote(item.images[0].url, safe=":/?&=%#") if item.images else None,
+                    cart_url=f"{self._base_url}/checkout/cart/add?sku={quote(item.item_id)}"
+                    f"&qty=1&seller={quote(seller.seller_id)}&sc=1",
+                    price=offer.price,
+                    # A missing or lower regular price means no discount, never a negative one.
+                    list_price=max(offer.list_price, offer.price),
+                )
+            except ValidationError:
+                logger.warning(
+                    "%s: product %s was skipped, the model refuses it",
+                    self.name,
+                    listing.product_id,
+                )
