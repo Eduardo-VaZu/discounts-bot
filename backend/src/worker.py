@@ -75,6 +75,10 @@ DROPS_SHOWN = 8
 # no more of its batch. Not the first refusal: one offer with a text Telegram rejects would block
 # its whole topic, since it is always first by discount.
 REFUSALS_BEFORE_SKIP = 3
+# Whoever selects offers and sends them holds it until they are recorded: the round and a /tema
+# command read the same records and the hour's count, and without it both send the same offer.
+# One for every topic: all of them go to one chat whose sends are paced anyway.
+PUBLISHING = asyncio.Lock()
 
 
 class Polling(Protocol):
@@ -167,16 +171,19 @@ async def process_batch(
         changes = await sync_products_handler(session).handle(SyncProductsCommand(products))
     # It goes before the topics: the price change is saved and never detected again.
     await tell_drops(notifier, changes)
-    async with AsyncSession(get_engine(), expire_on_commit=False) as session:
-        topic_offers = await select_topic_offers_handler(session).handle(
-            SelectTopicOffersCommand(
-                products,
-                record_lows=frozenset((c.product.store, c.sku) for c in changes if c.record_low),
+    async with PUBLISHING:
+        async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+            topic_offers = await select_topic_offers_handler(session).handle(
+                SelectTopicOffersCommand(
+                    products,
+                    record_lows=frozenset(
+                        (c.product.store, c.sku) for c in changes if c.record_low
+                    ),
+                )
             )
-        )
-    # One message per topic and batch too.
-    for batch in topic_offers:
-        await publish_topic_offers(notifier, allowed, batch)
+        # One message per topic and batch too.
+        for batch in topic_offers:
+            await publish_topic_offers(notifier, allowed, batch)
     # A price that went back up ends the offers published at the lower one.
     rises = {
         (c.product.store, c.sku): c.product.price for c in changes if c.product.price > c.old_price
@@ -291,9 +298,10 @@ async def fill_topic(
     notifier: Notifier, allowed: Sequence[int], chat_id: int, thread_id: int
 ) -> None:
     # A topic just made or changed gets the offers the database holds, not an empty page.
-    offers = await backfill_topic(BackfillTopicCommand(chat_id=chat_id, thread_id=thread_id))
-    if offers is not None:
-        await publish_topic_offers(notifier, allowed, offers)
+    async with PUBLISHING:
+        offers = await backfill_topic(BackfillTopicCommand(chat_id=chat_id, thread_id=thread_id))
+        if offers is not None:
+            await publish_topic_offers(notifier, allowed, offers)
 
 
 async def forget_chat(chat_id: int) -> None:

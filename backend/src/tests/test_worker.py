@@ -1,6 +1,7 @@
 """The scraping round and the data the worker gives the dispatcher. The database, the stores and
 Telegram are fakes: what is under test is how the worker wires them."""
 
+import asyncio
 from collections.abc import AsyncIterator, Callable, Sequence
 from decimal import Decimal
 from inspect import signature
@@ -718,3 +719,58 @@ async def test_an_offer_whose_product_went_back_up_on_the_reread_is_ended(
     # One ending for the walk's batch and one for the re-read batch, each with its own rise.
     assert asked == [EndOffersCommand(prices={("plazavea", "9"): Decimal(40)})] * 2
     assert notifier.edits[0] == (CHAT, 555, ended_text([("a", True)]))
+
+
+class GatedNotifier(RecordingNotifier):
+    """Holds its first send until the test lets it go, like a batch in the middle of its sends."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.first_send = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def notify_topic(
+        self, chat_id: int, thread_id: int | None, text: str, image_url: str | None = None
+    ) -> int | None:
+        self.first_send.set()
+        await self.release.wait()
+        return await super().notify_topic(chat_id, thread_id, text, image_url)
+
+
+async def test_a_topic_fill_waits_for_the_batch_that_is_being_published(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    round_with(monkeypatch)
+    started: list[str] = []
+
+    async def backfill_topic(_command: BackfillTopicCommand) -> TopicOffers | None:
+        started.append("backfill")
+        return None
+
+    monkeypatch.setattr(worker, "backfill_topic", backfill_topic)
+    notifier = GatedNotifier()
+    batch = asyncio.create_task(worker.process_batch(notifier, (CHAT,), [SCRAPED]))
+    await notifier.first_send.wait()
+    fill = asyncio.create_task(worker.fill_topic(notifier, (CHAT,), CHAT, THREAD))
+
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert started == []  # it did not read the records while the batch is still sending
+
+    notifier.release.set()
+    await asyncio.gather(batch, fill)
+    assert started == ["backfill"]
+
+
+async def test_a_batch_that_fails_does_not_keep_publishing_locked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    round_with(monkeypatch, failure=RuntimeError("database down"))
+    backfill_returning(monkeypatch, OFFERS)
+    notifier = RecordingNotifier()
+
+    with pytest.raises(RuntimeError):
+        await worker.process_batch(notifier, (CHAT,), [SCRAPED])
+    await asyncio.wait_for(worker.fill_topic(notifier, (CHAT,), CHAT, THREAD), timeout=1)
+
+    assert notifier.topic_texts == [(CHAT, THREAD, offer_text(CONTRACT))]

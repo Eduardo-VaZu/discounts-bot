@@ -1,5 +1,6 @@
 """Filling a topic from the offers the database already holds, the moment it is made or changed."""
 
+import asyncio
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -8,7 +9,9 @@ import pytest
 from sqlmodel import delete, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from src import worker
 from src.config import get_engine
+from src.notifications import Notifier
 from src.persistency.models import Product, Topic
 from src.persistency.repositories.product.product_repository_adapter import (
     ProductRepositoryAdapter,
@@ -195,3 +198,55 @@ async def test_a_paused_or_unknown_topic_gets_nothing(session: AsyncSession) -> 
     )
 
     assert await backfill(session) is None
+
+
+class YieldingNotifier(Notifier):
+    """Lets the other task run on every send, as the 3.5 s of pacing do in the real notifier."""
+
+    def __init__(self) -> None:
+        self.sent: list[str] = []
+
+    async def subscribers(self) -> list[int]:
+        return []
+
+    async def notify_topic(
+        self, chat_id: int, thread_id: int | None, text: str, image_url: str | None = None
+    ) -> int | None:
+        await asyncio.sleep(0)
+        self.sent.append(text)
+        return 800 + len(self.sent)
+
+    async def edit_topic_message(self, chat_id: int, message_id: int, text: str) -> bool:
+        return True
+
+
+async def test_a_round_and_a_topic_fill_at_once_do_not_repeat_offers_or_pass_the_cap(
+    session: AsyncSession,
+) -> None:
+    for n in range(5):
+        await save_product(session, f"p{n}", str(n + 1))
+    await create_topic(session)
+    await session.exec(update(Topic).values(max_per_hour=3))
+    await session.commit()
+    scraped = [
+        ScrapedProduct(
+            store="plazavea",
+            sku=f"p{n}",
+            name=f"Producto p{n}",
+            url=f"https://example.com/p{n}",
+            category="Tecnologia/Laptops",
+            price=Decimal(n + 1),
+            list_price=Decimal("100"),
+        )
+        for n in range(5)
+    ]
+    notifier = YieldingNotifier()
+
+    # /tema creates a topic while a round is publishing its batch: both look at the same hour.
+    await asyncio.gather(
+        worker.process_batch(notifier, (), scraped),
+        worker.fill_topic(notifier, (), CHAT, THREAD),
+    )
+
+    assert len(notifier.sent) == 3
+    assert len(set(notifier.sent)) == 3
