@@ -3,9 +3,10 @@ healthcheck reads, in one process. Like main.py for the app, it only wires thing
 
 import asyncio
 import logging
+import time
+from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
-from pathlib import Path
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramAPIError
@@ -17,6 +18,7 @@ from src.bot.messages import ended_text, more_drops_text, report_text
 from src.bot.offer_delivery import biggest_drops, send_offer
 from src.bot.topic_router import router as topic_router
 from src.config import get_engine, get_settings
+from src.healthcheck import HEARTBEAT, ROUND_DONE
 from src.notifications import Notifier
 from src.notifications.log_notifier_adapter import LogNotifierAdapter
 from src.notifications.telegram_notifier_adapter import TelegramNotifierAdapter
@@ -66,7 +68,7 @@ from src.use_cases.topics.select_topic_offers import SelectTopicOffersCommand, T
 from src.use_cases.topics.update_topic import UpdateTopicCommand
 
 logger = logging.getLogger("worker")
-HEARTBEAT = Path("/tmp/worker-heartbeat")
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 REPORT_INTERVAL_SECONDS = 3600
 # The drops of a batch each chat is told one by one; the rest are only counted, so one scraping
 # batch never fills a chat with offers.
@@ -92,6 +94,18 @@ async def poll(dispatcher: Polling, bot: Bot) -> None:
     await dispatcher.start_polling(bot)
 
 
+def configure_logging(level: str) -> None:
+    logging.basicConfig(level=level.upper(), format=LOG_FORMAT)
+    # One INFO line per request would fill the log of a round that makes thousands.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
+class BatchResult(NamedTuple):
+    price_changes: int
+    sent: int
+    refused: int
+
+
 async def heartbeat() -> None:
     while True:
         HEARTBEAT.touch()
@@ -100,21 +114,24 @@ async def heartbeat() -> None:
 
 async def publish_topic_offers(
     notifier: Notifier, allowed: Sequence[int], offers: TopicOffers
-) -> None:
+) -> tuple[int, int]:
     """Sends each offer to its topic as its own message and records each one as soon as Telegram
     delivers it, so a restart in the middle of the batch loses no sent offer and the next round
     does not send it again. A refused send leaves the offer unrecorded, so the next round selects
     it again; after REFUSALS_BEFORE_SKIP in a row the rest of the batch is left out. A chat off the
-    allowed list gets nothing and nothing is recorded."""
+    allowed list gets nothing and nothing is recorded. Gives how many were sent and refused."""
     if allowed and offers.chat_id not in allowed:
-        return
+        return 0, 0
     refused = 0
+    delivered_count = 0
+    refused_total = 0
     for done, (product, price) in enumerate(
         zip(offers.products, offers.prices, strict=True), start=1
     ):
         sent = await send_offer(notifier, offers.chat_id, offers.thread_id, product)
         if sent is None:
             refused += 1
+            refused_total += 1
             if refused == REFUSALS_BEFORE_SKIP:
                 logger.warning(
                     "topic %s of chat %s refused %s offers in a row, %s left out of this batch",
@@ -123,15 +140,17 @@ async def publish_topic_offers(
                     refused,
                     len(offers.products) - done,
                 )
-                return
+                return delivered_count, refused_total
             continue
         refused = 0
+        delivered_count += 1
         message_id, block = sent
         delivered = price.model_copy(update={"message_id": message_id, "block": block})
         async with AsyncSession(get_engine(), expire_on_commit=False) as session:
             await mark_offers_published_handler(session).handle(
                 MarkOffersPublishedCommand(topic_id=offers.topic_id, prices=[delivered])
             )
+    return delivered_count, refused_total
 
 
 async def tell_drops(notifier: Notifier, changes: Sequence[PriceChange]) -> None:
@@ -164,7 +183,7 @@ async def end_offers(notifier: Notifier, allowed: Sequence[int], command: EndOff
 
 async def process_batch(
     notifier: Notifier, allowed: Sequence[int], products: Sequence[ScrapedProduct]
-) -> None:
+) -> BatchResult:
     """What a round does with each batch it reads, a walked one or a re-read one: it is saved,
     its price drops and its offers go out, and a price that went back up ends offers."""
     async with AsyncSession(get_engine(), expire_on_commit=False) as session:
@@ -181,28 +200,41 @@ async def process_batch(
                     ),
                 )
             )
+        sent = refused = 0
         # One message per topic and batch too.
         for batch in topic_offers:
-            await publish_topic_offers(notifier, allowed, batch)
+            batch_sent, batch_refused = await publish_topic_offers(notifier, allowed, batch)
+            sent += batch_sent
+            refused += batch_refused
     # A price that went back up ends the offers published at the lower one.
     rises = {
         (c.product.store, c.sku): c.product.price for c in changes if c.product.price > c.old_price
     }
     if rises:
         await end_offers(notifier, allowed, EndOffersCommand(prices=rises))
+    return BatchResult(len(changes), sent, refused)
 
 
 async def scrape_round(notifier: Notifier, allowed: Sequence[int]) -> None:
+    started = time.monotonic()
     failed: list[int] = []
+    # By store: products, price changes, offers sent and offers refused.
+    totals: dict[str, Counter[str]] = {}
 
     async def guarded(products: list[ScrapedProduct]) -> None:
         """One batch that fails (a database blink, a bad product) costs that batch: the products
         the next round reads again are saved then, and the rest of this round goes on."""
         try:
-            await process_batch(notifier, allowed, products)
+            result = await process_batch(notifier, allowed, products)
         except Exception:
             failed.append(len(products))
             logger.exception("a batch of %d products failed, going on", len(products))
+            return
+        store = totals.setdefault(products[0].store, Counter())
+        store["products"] += len(products)
+        store["changes"] += result.price_changes
+        store["sent"] += result.sent
+        store["refused"] += result.refused
 
     async with new_http_client() as http:
         read: set[tuple[str, str]] = set()
@@ -222,8 +254,19 @@ async def scrape_round(notifier: Notifier, allowed: Sequence[int]) -> None:
         if unread:
             async for products in scrape_products_all(STORES, http, unread):
                 await guarded(products)
+    for name, store in totals.items():
+        logger.info("%s: %s", name, describe(store))
+    everything = sum(totals.values(), Counter[str]())
+    logger.info("round done in %.0f s: %s", time.monotonic() - started, describe(everything))
     if failed:
         logger.warning("round ended with %d batch failed (%d products)", len(failed), sum(failed))
+
+
+def describe(counts: Counter[str]) -> str:
+    return (
+        f"{counts['products']} products, {counts['changes']} price changes, "
+        f"{counts['sent']} offers sent, {counts['refused']} refused"
+    )
 
 
 async def publish_reports(notifier: Notifier, allowed: Sequence[int]) -> None:
@@ -247,11 +290,20 @@ async def report_forever(notifier: Notifier, allowed: Sequence[int]) -> None:
             logger.exception("hourly report failed")
 
 
-async def scrape_forever(notifier: Notifier, interval_minutes: int, allowed: Sequence[int]) -> None:
+async def scrape_forever(
+    notifier: Notifier, interval_minutes: int, allowed: Sequence[int], round_limit_seconds: float
+) -> None:
     while True:
         # A failed round (the database restarting, say) is logged; the next one runs on time.
+        # One that hangs is cancelled at its limit, so a stuck request cannot stop the worker.
         try:
-            await scrape_round(notifier, allowed)
+            async with asyncio.timeout(round_limit_seconds):
+                await scrape_round(notifier, allowed)
+            ROUND_DONE.touch()
+        except TimeoutError:
+            logger.error(
+                "scraping round exceeded its limit of %.0f s and was cancelled", round_limit_seconds
+            )
         except Exception:
             logger.exception("scraping round failed")
         await asyncio.sleep(interval_minutes * 60)
@@ -343,13 +395,15 @@ def dispatcher_data(
 
 async def main() -> None:
     settings = get_settings()
-    logging.basicConfig(level=settings.log_level.upper())
+    configure_logging(settings.log_level)
+    ROUND_DONE.touch()  # the first round has its whole limit before the healthcheck complains
+    limit = settings.scrape_round_limit_minutes * 60
     if not STORES:
         logger.warning("no store in src/scraping/stores: the rounds find nothing")
     interval = settings.scrape_interval_minutes
     if not settings.telegram_bot_token:
         logger.warning("TELEGRAM_BOT_TOKEN is empty: no bot, the price changes are only logged")
-        await asyncio.gather(heartbeat(), scrape_forever(LogNotifierAdapter(), interval, ()))
+        await asyncio.gather(heartbeat(), scrape_forever(LogNotifierAdapter(), interval, (), limit))
         return
     allowed = settings.telegram_chat_ids
     # The chats of the list get the price changes with no /start; saving them again is harmless.
@@ -378,7 +432,7 @@ async def main() -> None:
     dispatcher.include_router(topic_router)
     await asyncio.gather(
         heartbeat(),
-        scrape_forever(notifier, interval, allowed),
+        scrape_forever(notifier, interval, allowed, limit),
         report_forever(notifier, allowed),
         poll(dispatcher, bot),
     )

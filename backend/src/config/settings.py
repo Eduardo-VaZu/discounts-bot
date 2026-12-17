@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     telegram_bot_token: str = ""
     telegram_chat_ids: list[int] = Field(default_factory=list[int])
     scrape_interval_minutes: Annotated[int, Field(ge=1)] = 60
+    # A round that takes longer is cancelled, so a stuck request cannot stop the worker.
+    scrape_round_limit_minutes: Annotated[int, Field(ge=1)] = 60
     browser_ws_endpoint: str = "ws://browser:3000/"
 
 

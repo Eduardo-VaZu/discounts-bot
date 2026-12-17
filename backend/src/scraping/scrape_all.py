@@ -1,4 +1,5 @@
 import logging
+import time
 from collections.abc import AsyncIterator, Mapping, Sequence
 
 from httpx import AsyncClient
@@ -16,6 +17,7 @@ async def scrape_all(
     skipped, so a changed page in one store never stops the others."""
     for scraper in scrapers:
         count = 0
+        started = time.monotonic()
         try:
             async for batch in scraper.scrape(http):
                 count += len(batch)
@@ -23,7 +25,9 @@ async def scrape_all(
         except Exception:
             logger.exception("scraping %s failed after %d products", scraper.name, count)
             continue
-        logger.info("%s: %d products", scraper.name, count)
+        logger.info(
+            "%s: %d products read in %.0f s", scraper.name, count, time.monotonic() - started
+        )
 
 
 async def scrape_products_all(

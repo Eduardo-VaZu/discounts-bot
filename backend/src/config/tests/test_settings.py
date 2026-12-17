@@ -23,3 +23,14 @@ def test_rejects_an_unknown_log_level(monkeypatch: pytest.MonkeyPatch) -> None:
 
     with pytest.raises(ValidationError, match="log_level"):
         Settings()
+
+
+def test_a_round_has_an_hour_by_default_and_at_least_a_minute(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql+psycopg://db/app")
+    assert Settings().scrape_round_limit_minutes == 60
+
+    monkeypatch.setenv("SCRAPE_ROUND_LIMIT_MINUTES", "0")
+    with pytest.raises(ValidationError, match="scrape_round_limit_minutes"):
+        Settings()

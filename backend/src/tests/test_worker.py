@@ -2,9 +2,11 @@
 Telegram are fakes: what is under test is how the worker wires them."""
 
 import asyncio
+import logging
 from collections.abc import AsyncIterator, Callable, Sequence
 from decimal import Decimal
 from inspect import signature
+from pathlib import Path
 from types import TracebackType
 from uuid import uuid4
 
@@ -818,3 +820,80 @@ async def test_a_batch_that_fails_costs_that_batch_and_not_the_round(
     assert len(notifier.topic_texts) == 2  # the second batch and the re-read published
     assert reread_asked == [{"plazavea": ["9"]}]
     assert "1 batch failed" in caplog.text
+
+
+async def next_rounds(rounds: list[object], count: int) -> None:
+    while len(rounds) < count:
+        await asyncio.sleep(0.005)
+
+
+async def test_a_round_that_hangs_is_cancelled_after_its_limit_and_the_next_one_starts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    rounds: list[object] = []
+
+    async def hanging(_notifier: Notifier, _allowed: Sequence[int]) -> None:
+        rounds.append(object())
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(worker, "scrape_round", hanging)
+    monkeypatch.setattr(worker, "ROUND_DONE", tmp_path / "round")
+    loop = asyncio.create_task(worker.scrape_forever(RecordingNotifier(), 0, (), 0.01))
+
+    await asyncio.wait_for(next_rounds(rounds, 2), timeout=2)
+    loop.cancel()
+
+    assert "exceeded its limit" in caplog.text
+    assert not (tmp_path / "round").exists()  # a round that did not finish is not a finished one
+
+
+async def test_a_round_that_finishes_is_marked_and_one_that_fails_is_not(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    rounds: list[object] = []
+    done = tmp_path / "round"
+
+    async def failing(_notifier: Notifier, _allowed: Sequence[int]) -> None:
+        rounds.append(object())
+        raise RuntimeError("database restarting")
+
+    async def working(_notifier: Notifier, _allowed: Sequence[int]) -> None:
+        rounds.append(object())
+
+    monkeypatch.setattr(worker, "ROUND_DONE", done)
+    monkeypatch.setattr(worker, "scrape_round", failing)
+    loop = asyncio.create_task(worker.scrape_forever(RecordingNotifier(), 0, (), 5))
+    await asyncio.wait_for(next_rounds(rounds, 2), timeout=2)
+    loop.cancel()
+    assert not done.exists()
+
+    monkeypatch.setattr(worker, "scrape_round", working)
+    loop = asyncio.create_task(worker.scrape_forever(RecordingNotifier(), 0, (), 5))
+    await asyncio.wait_for(next_rounds(rounds, 3), timeout=2)
+    await asyncio.sleep(0.05)  # the round returns, then the loop marks it
+    loop.cancel()
+    assert done.exists()
+
+
+async def test_a_round_logs_one_line_for_each_store_and_one_for_itself(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO")
+    round_with(monkeypatch)
+
+    await worker.scrape_round(RecordingNotifier(), (CHAT,))
+
+    lines = [r.getMessage() for r in caplog.records if r.name == "worker"]
+    assert "plazavea: 1 products, 1 price changes, 1 offers sent, 0 refused" in lines
+    assert any(
+        line.startswith("round done in ")
+        and line.endswith("1 products, 1 price changes, 1 offers sent, 0 refused")
+        for line in lines
+    )
+
+
+def test_the_http_client_requests_are_not_logged_at_info() -> None:
+    worker.configure_logging("info")
+
+    assert logging.getLogger("httpx").level == logging.WARNING
+    assert "%(asctime)s" in worker.LOG_FORMAT
