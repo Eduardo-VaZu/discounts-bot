@@ -1,9 +1,9 @@
-from collections.abc import Mapping
+from collections.abc import Sequence
 from dataclasses import dataclass
-from decimal import Decimal
 
 
 @dataclass(frozen=True)
 class EndOffersCommand:
-    # What each (store, sku) costs now: the products whose price just went up.
-    prices: Mapping[tuple[str, str], Decimal]
+    # The (store, sku) of the products just saved, to end only their offers; None looks at every
+    # live offer, which is also what retries an edit that failed.
+    keys: Sequence[tuple[str, str]] | None = None

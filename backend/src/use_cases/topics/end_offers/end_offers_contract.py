@@ -1,4 +1,6 @@
-from pydantic import BaseModel
+from uuid import UUID
+
+from pydantic import BaseModel, Field
 
 
 class EndedBlock(BaseModel):
@@ -14,3 +16,5 @@ class EndedMessage(BaseModel):
     chat_id: int
     message_id: int
     blocks: list[EndedBlock]
+    # The offers of this message that end now: they are flagged once the edit succeeds.
+    offer_ids: list[UUID] = Field(default_factory=list[UUID])

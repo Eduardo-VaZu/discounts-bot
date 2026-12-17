@@ -8,6 +8,9 @@ from uuid import UUID
 from src.persistency.models import SentOffer
 from src.persistency.repositories.base_repository import BaseRepository
 
+# Re-reads in a row that miss a product before its offer ends.
+MISSES_BEFORE_END = 3
+
 
 @dataclass(frozen=True)
 class SentRecord:
@@ -20,25 +23,42 @@ class SentRecord:
     percent: int | None = None
 
 
+@dataclass(frozen=True)
+class PublishedPrice:
+    """The price a topic last published a product at, and whether that offer has ended."""
+
+    price: Decimal
+    ended: bool
+
+
 class SentOfferRepository(BaseRepository[SentOffer]):
     @abstractmethod
     async def find_prices(
         self, topic_id: UUID, store: str, skus: Sequence[str]
-    ) -> dict[str, Decimal]:
-        """The price each of these skus had when the topic last published it; a sku it never
-        published is missing."""
+    ) -> dict[str, PublishedPrice]:
+        """What the topic last published each of these skus at; a sku it never published is
+        missing."""
 
     @abstractmethod
     async def upsert_prices(
         self, topic_id: UUID, records: Mapping[tuple[str, str], SentRecord]
     ) -> None:
         """Remembers what the topic published, by (store, sku); a saved record is replaced and
-        its offer is live again."""
+        its offer is live again, with no misses."""
 
     @abstractmethod
-    async def find_open_below(self, store: str, prices: Mapping[str, Decimal]) -> list[SentOffer]:
-        """The live offers, with a known message, of this store that were published at a price
-        under the one the sku has now."""
+    async def find_to_end(self, keys: Sequence[tuple[str, str]] | None) -> list[SentOffer]:
+        """The live offers, with a known message, that must end: their product costs more now
+        than when the offer was published, or `MISSES_BEFORE_END` re-reads in a row did not find
+        it buyable. Only the offers of these (store, sku), or every live offer when `keys` is
+        None."""
+
+    @abstractmethod
+    async def record_misses(
+        self, seen: Mapping[str, Sequence[str]], gone: Mapping[str, Sequence[str]]
+    ) -> None:
+        """Counts a re-read: the live offers of the `seen` skus (by store) go back to 0 misses
+        and those of the `gone` skus get one more."""
 
     @abstractmethod
     async def find_open_skus(self, window: timedelta) -> dict[str, list[str]]:
@@ -48,7 +68,7 @@ class SentOfferRepository(BaseRepository[SentOffer]):
 
     @abstractmethod
     async def mark_ended(self, ids: Sequence[UUID]) -> None:
-        """Flags these offers as ended, so they are not ended twice."""
+        """Flags these offers as ended, once their message was edited."""
 
     @abstractmethod
     async def find_message(self, topic_id: UUID, message_id: int) -> list[SentOffer]:

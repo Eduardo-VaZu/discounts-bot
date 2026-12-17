@@ -1,8 +1,8 @@
 from collections.abc import Sequence
 from datetime import timedelta
-from decimal import Decimal
 
 from src.persistency.models import Topic
+from src.persistency.repositories.sent_offer import PublishedPrice
 from src.persistency.transactions import Repositories
 from src.use_cases.products import ProductContract, percent_off
 from src.use_cases.products.sync_products import ScrapedProduct
@@ -23,12 +23,18 @@ async def select_for_topic(
     record_lows: frozenset[tuple[str, str]] = frozenset(),
 ) -> TopicOffers | None:
     """What the topic should publish now out of these products; None when nothing is new. A
-    product comes back only when its price falls below the one the topic last showed. It only
+    product comes back only when its price falls below the one the topic last showed, or, if that
+    offer ended, when it is back at that price. It only
     reads: the offers are recorded once they are delivered (see MarkOffersPublishedHandler)."""
     matching = [p for p in products if topic_takes(topic, p)]
     published = await published_prices(repositories, topic, matching)
+    # An ended offer comes back when the product is at its old price again, not before.
     fresh = [
-        p for p in matching if (last := published.get((p.store, p.sku))) is None or p.price < last
+        p
+        for p in matching
+        if (last := published.get((p.store, p.sku))) is None
+        or p.price < last.price
+        or (last.ended and p.price <= last.price)
     ]
     if not fresh:
         return None
@@ -61,9 +67,9 @@ async def select_for_topic(
 
 async def published_prices(
     repositories: Repositories, topic: Topic, products: Sequence[ScrapedProduct]
-) -> dict[tuple[str, str], Decimal]:
+) -> dict[tuple[str, str], PublishedPrice]:
     """What the topic already showed of these products, by (store, sku)."""
-    published: dict[tuple[str, str], Decimal] = {}
+    published: dict[tuple[str, str], PublishedPrice] = {}
     for store in {p.store for p in products}:
         skus = [p.sku for p in products if p.store == store]
         for sku, price in (

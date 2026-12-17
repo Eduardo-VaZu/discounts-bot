@@ -4,6 +4,7 @@ from typing import Any
 import pytest
 from httpx import AsyncClient, MockTransport, ReadTimeout, Request, Response
 
+from src.scraping.store_scraper import Reread
 from src.scraping.stores.vtex import StoreUnavailable, VtexScraper
 from src.use_cases.products.sync_products import ScrapedProduct
 
@@ -392,11 +393,18 @@ def listings_api(known: dict[str, Any], seen: list[Request] | None = None) -> Mo
     return MockTransport(answer)
 
 
+async def reread_all(
+    known: dict[str, Any], skus: list[str], seen: list[Request] | None = None
+) -> list[Reread]:
+    async with AsyncClient(transport=listings_api(known, seen)) as http:
+        return [r async for r in scraper().scrape_products(http, skus)]
+
+
 async def reread(
     known: dict[str, Any], skus: list[str], seen: list[Request] | None = None
 ) -> list[list[ScrapedProduct]]:
-    async with AsyncClient(transport=listings_api(known, seen)) as http:
-        return [b async for b in scraper().scrape_products(http, skus)]
+    """The products found, a list for each request that found any."""
+    return [r.found for r in await reread_all(known, skus, seen) if r.found]
 
 
 async def test_products_asked_by_sku_go_50_to_a_request() -> None:
@@ -619,6 +627,37 @@ async def test_a_re_read_chunk_the_store_answers_badly_loses_only_itself() -> No
 
     skus = ["bad", *[str(n) for n in range(60)]]
     async with AsyncClient(transport=MockTransport(answer)) as http:
-        batches = [b async for b in scraper().scrape_products(http, skus)]
+        batches = [r.found async for r in scraper().scrape_products(http, skus)]
 
     assert [len(b) for b in batches] == [11]
+
+
+async def test_a_sku_the_store_does_not_list_is_gone() -> None:
+    results = await reread_all({"1": product("1", 7, 10)}, ["1", "2"])
+
+    assert [(r.store, [p.sku for p in r.found], r.gone) for r in results] == [
+        ("plazavea", ["1"], ["2"])
+    ]
+
+
+async def test_a_listed_product_with_nothing_to_buy_is_gone() -> None:
+    sold_out = product("2", 7, 10, available=False)
+
+    results = await reread_all({"1": product("1", 7, 10), "2": sold_out}, ["1", "2"])
+
+    assert [(len(r.found), r.gone) for r in results] == [(1, ["2"])]
+
+
+async def test_a_listing_without_category_is_neither_found_nor_gone() -> None:
+    bare = product("1", 7, 10)
+    bare["categories"] = []
+
+    results = await reread_all({"1": bare}, ["1"])
+
+    assert results == []
+
+
+async def test_a_failing_request_says_nothing_about_its_skus() -> None:
+    results = await reread_all({}, ["fail1"])
+
+    assert results == []

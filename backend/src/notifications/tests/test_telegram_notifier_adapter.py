@@ -1,5 +1,6 @@
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 
 from src.notifications.telegram_notifier_adapter import TelegramNotifierAdapter
@@ -107,7 +108,7 @@ async def test_editing_a_photo_message_rewrites_its_caption() -> None:
 async def test_an_edit_telegram_refuses_is_reported_as_not_done() -> None:
     bot = AsyncMock()
     bot.edit_message_text.side_effect = TelegramBadRequest(
-        method=MagicMock(), message="message to edit not found"
+        method=MagicMock(), message="message can't be edited"
     )
 
     edited = await TelegramNotifierAdapter(bot, AsyncMock(), AsyncMock()).edit_topic_message(
@@ -116,3 +117,15 @@ async def test_an_edit_telegram_refuses_is_reported_as_not_done() -> None:
 
     assert not edited
     bot.edit_message_caption.assert_not_called()
+
+
+@pytest.mark.parametrize("answer", ["message to edit not found", "message is not modified"])
+async def test_an_edit_with_nothing_left_to_do_counts_as_done(answer: str) -> None:
+    bot = AsyncMock()
+    bot.edit_message_text.side_effect = TelegramBadRequest(method=MagicMock(), message=answer)
+
+    edited = await TelegramNotifierAdapter(bot, AsyncMock(), AsyncMock()).edit_topic_message(
+        -100, 901, "new"
+    )
+
+    assert edited

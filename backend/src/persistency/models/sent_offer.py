@@ -26,6 +26,8 @@ class SentOffer(SQLModel, table=True):
     position: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
     block: str | None = Field(default=None, sa_type=Text)
     ended: bool = Field(default=False, sa_column_kwargs={"server_default": "false"})
+    # Re-reads in a row that did not find the product buyable; the offer ends at 3.
+    misses: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
     # The discount the offer had when it was published, for the hourly report. Null on a row saved
     # before the topic kept it.
     percent: int | None = None

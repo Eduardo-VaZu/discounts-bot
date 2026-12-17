@@ -1,18 +1,19 @@
 from collections.abc import Mapping, Sequence
 from datetime import timedelta
-from decimal import Decimal
 from itertools import batched
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, update
+from sqlalchemy import and_, func, or_, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from src.persistency.models import SentOffer
+from src.persistency.models import Product, SentOffer
 from src.persistency.repositories.base_repository_adapter import BaseRepositoryAdapter
 from src.persistency.repositories.clock import since
 from src.persistency.repositories.sent_offer.sent_offer_repository import (
+    MISSES_BEFORE_END,
+    PublishedPrice,
     SentOfferRepository,
     SentRecord,
 )
@@ -27,8 +28,8 @@ class SentOfferRepositoryAdapter(BaseRepositoryAdapter[SentOffer], SentOfferRepo
 
     async def find_prices(
         self, topic_id: UUID, store: str, skus: Sequence[str]
-    ) -> dict[str, Decimal]:
-        prices: dict[str, Decimal] = {}
+    ) -> dict[str, PublishedPrice]:
+        prices: dict[str, PublishedPrice] = {}
         for chunk in batched(skus, LOOKUP_CHUNK, strict=False):
             statement = (
                 select(SentOffer)
@@ -40,7 +41,12 @@ class SentOfferRepositoryAdapter(BaseRepositoryAdapter[SentOffer], SentOfferRepo
                 # A row loaded before would keep its old price in the session.
                 .execution_options(populate_existing=True)
             )
-            prices.update({o.sku: o.price for o in (await self._session.exec(statement)).all()})
+            prices.update(
+                {
+                    o.sku: PublishedPrice(o.price, o.ended)
+                    for o in (await self._session.exec(statement)).all()
+                }
+            )
         return prices
 
     async def upsert_prices(
@@ -60,6 +66,7 @@ class SentOfferRepositoryAdapter(BaseRepositoryAdapter[SentOffer], SentOfferRepo
                 "block": r.block,
                 "percent": r.percent,
                 "ended": False,
+                "misses": 0,
                 "sent_at": func.clock_timestamp(),
             }
             for (store, sku), r in records.items()
@@ -75,28 +82,67 @@ class SentOfferRepositoryAdapter(BaseRepositoryAdapter[SentOffer], SentOfferRepo
                 "block": statement.excluded.block,
                 "percent": statement.excluded.percent,
                 "ended": False,
+                "misses": 0,
                 "sent_at": statement.excluded.sent_at,
             },
         )
         await self._session.exec(statement)
 
-    async def find_open_below(self, store: str, prices: Mapping[str, Decimal]) -> list[SentOffer]:
-        found: list[SentOffer] = []
-        for chunk in batched(list(prices), LOOKUP_CHUNK, strict=False):
-            statement = (
-                select(SentOffer)
-                .where(
-                    SentOffer.store == store,
-                    col(SentOffer.sku).in_(chunk),
-                    col(SentOffer.ended).is_(False),
-                    col(SentOffer.message_id).is_not(None),
-                )
-                .execution_options(populate_existing=True)
+    async def find_to_end(self, keys: Sequence[tuple[str, str]] | None) -> list[SentOffer]:
+        statement = (
+            select(SentOffer)
+            # A product row that is missing (never deleted today) leaves the price test false.
+            .join(
+                Product,
+                and_(
+                    col(Product.store) == col(SentOffer.store),
+                    col(Product.sku) == col(SentOffer.sku),
+                ),
+                isouter=True,
             )
-            found += [
-                o for o in (await self._session.exec(statement)).all() if o.price < prices[o.sku]
-            ]
+            .where(
+                col(SentOffer.ended).is_(False),
+                col(SentOffer.message_id).is_not(None),
+                or_(
+                    col(Product.price) > col(SentOffer.price),
+                    col(SentOffer.misses) >= MISSES_BEFORE_END,
+                ),
+            )
+            .execution_options(populate_existing=True)
+        )
+        if keys is None:
+            return list((await self._session.exec(statement)).all())
+        found: list[SentOffer] = []
+        for chunk in batched(keys, LOOKUP_CHUNK, strict=False):
+            chunk_statement = statement.where(
+                tuple_(col(SentOffer.store), col(SentOffer.sku)).in_(chunk)
+            )
+            found += (await self._session.exec(chunk_statement)).all()
         return found
+
+    async def record_misses(
+        self, seen: Mapping[str, Sequence[str]], gone: Mapping[str, Sequence[str]]
+    ) -> None:
+        live = col(SentOffer.ended).is_(False)
+        for store, skus in seen.items():
+            for chunk in batched(skus, LOOKUP_CHUNK, strict=False):
+                await self._session.exec(
+                    update(SentOffer)
+                    .where(
+                        col(SentOffer.store) == store,
+                        col(SentOffer.sku).in_(chunk),
+                        live,
+                        col(SentOffer.misses) > 0,
+                    )
+                    .values(misses=0)
+                )
+        for store, skus in gone.items():
+            for chunk in batched(skus, LOOKUP_CHUNK, strict=False):
+                await self._session.exec(
+                    update(SentOffer)
+                    .where(col(SentOffer.store) == store, col(SentOffer.sku).in_(chunk), live)
+                    .values(misses=col(SentOffer.misses) + 1)
+                )
 
     async def find_open_skus(self, window: timedelta) -> dict[str, list[str]]:
         statement = (

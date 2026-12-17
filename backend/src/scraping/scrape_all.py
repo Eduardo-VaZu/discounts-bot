@@ -4,7 +4,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 
 from httpx import AsyncClient
 
-from src.scraping.store_scraper import StoreScraper
+from src.scraping.store_scraper import Reread, StoreScraper
 from src.use_cases.products.sync_products import ScrapedProduct
 
 logger = logging.getLogger(__name__)
@@ -32,7 +32,7 @@ async def scrape_all(
 
 async def scrape_products_all(
     scrapers: Sequence[StoreScraper], http: AsyncClient, skus_by_store: Mapping[str, Sequence[str]]
-) -> AsyncIterator[list[ScrapedProduct]]:
+) -> AsyncIterator[Reread]:
     """The given products of each store that has any, one store at a time, with the same
     isolation as `scrape_all`: a store that fails is logged and the others go on."""
     for scraper in scrapers:
@@ -41,9 +41,9 @@ async def scrape_products_all(
             continue
         count = 0
         try:
-            async for batch in scraper.scrape_products(http, skus):
-                count += len(batch)
-                yield batch
+            async for reread in scraper.scrape_products(http, skus):
+                count += len(reread.found)
+                yield reread
         except Exception:
             logger.exception("re-reading %s failed after %d products", scraper.name, count)
             continue

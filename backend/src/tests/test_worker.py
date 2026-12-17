@@ -8,7 +8,7 @@ from decimal import Decimal
 from inspect import signature
 from pathlib import Path
 from types import TracebackType
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -23,12 +23,15 @@ from src.bot.messages import (
 )
 from src.bot.topic_router import router as topic_router
 from src.notifications import Notifier
+from src.scraping import Reread
 from src.use_cases.products import ProductContract
 from src.use_cases.products.sync_products import PriceChange, ScrapedProduct, SyncProductsCommand
 from src.use_cases.topics.backfill_topic import BackfillTopicCommand
 from src.use_cases.topics.end_offers import EndedBlock, EndedMessage, EndOffersCommand
 from src.use_cases.topics.list_open_offers import ListOpenOffersQuery
+from src.use_cases.topics.mark_offers_ended import MarkOffersEndedCommand
 from src.use_cases.topics.mark_offers_published import MarkOffersPublishedCommand
+from src.use_cases.topics.record_misses import RecordMissesCommand
 from src.use_cases.topics.report_topics import ReportTopicsQuery, TopicReport
 from src.use_cases.topics.select_topic_offers import (
     OfferPrice,
@@ -115,6 +118,22 @@ class FakeEnd:
         return self._ended
 
 
+class FakeMarkEnded:
+    def __init__(self, marked: list[MarkOffersEndedCommand]) -> None:
+        self._marked = marked
+
+    async def handle(self, command: MarkOffersEndedCommand) -> None:
+        self._marked.append(command)
+
+
+class FakeMisses:
+    def __init__(self, asked: list[RecordMissesCommand]) -> None:
+        self._asked = asked
+
+    async def handle(self, command: RecordMissesCommand) -> None:
+        self._asked.append(command)
+
+
 class FakeOpenOffers:
     def __init__(self, skus_by_store: dict[str, list[str]]) -> None:
         self._skus_by_store = skus_by_store
@@ -124,8 +143,14 @@ class FakeOpenOffers:
 
 
 class RecordingNotifier(Notifier):
-    def __init__(self, delivers: bool = True, refuses: frozenset[int] = frozenset()) -> None:
+    def __init__(
+        self,
+        delivers: bool = True,
+        refuses: frozenset[int] = frozenset(),
+        edits_work: bool = True,
+    ) -> None:
         self._delivers = delivers
+        self._edits_work = edits_work
         # The topic messages Telegram refuses, by their 1-based order of arrival.
         self._refuses = refuses
         self._last_id = 700
@@ -147,7 +172,7 @@ class RecordingNotifier(Notifier):
 
     async def edit_topic_message(self, chat_id: int, message_id: int, text: str) -> bool:
         self.edits.append((chat_id, message_id, text))
-        return True
+        return self._edits_work
 
     def _next_id(self) -> int:
         self._last_id += 1
@@ -168,6 +193,9 @@ def round_with(
     open_offers: dict[str, list[str]] | None = None,
     reread: list[ScrapedProduct] | None = None,
     reread_asked: list[dict[str, list[str]]] | None = None,
+    gone: list[str] | None = None,
+    ended_marked: list[MarkOffersEndedCommand] | None = None,
+    misses: list[RecordMissesCommand] | None = None,
 ) -> None:
     monkeypatch.setattr(worker, "new_http_client", FakeResource)
     monkeypatch.setattr(worker, "AsyncSession", FakeResource)
@@ -176,11 +204,11 @@ def round_with(
 
     async def reread_products(
         _stores: object, _http: object, skus_by_store: dict[str, list[str]]
-    ) -> AsyncIterator[list[ScrapedProduct]]:
+    ) -> AsyncIterator[Reread]:
         if reread_asked is not None:
             reread_asked.append(skus_by_store)
-        if reread:
-            yield reread
+        if reread or gone:
+            yield Reread("plazavea", reread or [], gone or [])
 
     monkeypatch.setattr(worker, "scrape_products_all", reread_products)
 
@@ -196,6 +224,15 @@ def round_with(
         return FakeEnd(ended or [], asked if asked is not None else [])
 
     monkeypatch.setattr(worker, "end_offers_handler", end_step)
+
+    def mark_ended_step(_session: object) -> FakeMarkEnded:
+        return FakeMarkEnded(ended_marked if ended_marked is not None else [])
+
+    def misses_step(_session: object) -> FakeMisses:
+        return FakeMisses(misses if misses is not None else [])
+
+    monkeypatch.setattr(worker, "mark_offers_ended_handler", mark_ended_step)
+    monkeypatch.setattr(worker, "record_misses_handler", misses_step)
 
     def topic_step(_session: object) -> FakeTopicStep:
         return FakeTopicStep(failure)
@@ -520,8 +557,9 @@ async def test_an_offer_whose_price_went_back_up_is_edited_as_ended(
 
     await worker.scrape_round(notifier, (CHAT,))
 
-    assert asked == [EndOffersCommand(prices={("plazavea", "1"): Decimal(40)})]
-    assert notifier.edits == [(CHAT, 555, ended_text([("a", True)]))]
+    # The rise ends its offers at once, and the sweep at the end of the round looks at them all.
+    assert asked == [EndOffersCommand(keys=[("plazavea", "1")]), EndOffersCommand()]
+    assert notifier.edits[0] == (CHAT, 555, ended_text([("a", True)]))
 
 
 async def test_a_price_drop_asks_to_end_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -530,7 +568,7 @@ async def test_a_price_drop_asks_to_end_nothing(monkeypatch: pytest.MonkeyPatch)
 
     await worker.scrape_round(RecordingNotifier(), (CHAT,))
 
-    assert asked == []
+    assert asked == [EndOffersCommand()]  # only the sweep of the end of the round
 
 
 async def test_a_chat_off_the_allow_list_has_no_message_edited(
@@ -717,8 +755,9 @@ async def test_an_offer_whose_product_went_back_up_on_the_reread_is_ended(
 
     await worker.scrape_round(notifier, (CHAT,))
 
-    # One ending for the walk's batch and one for the re-read batch, each with its own rise.
-    assert asked == [EndOffersCommand(prices={("plazavea", "9"): Decimal(40)})] * 2
+    # One ending for the walk's batch and one for the re-read batch, each with its own rise, then
+    # the sweep of the end of the round.
+    assert asked == [EndOffersCommand(keys=[("plazavea", "9")])] * 2 + [EndOffersCommand()]
     assert notifier.edits[0] == (CHAT, 555, ended_text([("a", True)]))
 
 
@@ -897,3 +936,62 @@ def test_the_http_client_requests_are_not_logged_at_info() -> None:
 
     assert logging.getLogger("httpx").level == logging.WARNING
     assert "%(asctime)s" in worker.LOG_FORMAT
+
+
+def ended_message(*ids: UUID) -> EndedMessage:
+    return EndedMessage(
+        chat_id=CHAT, message_id=555, blocks=[EndedBlock(text="a", ended=True)], offer_ids=list(ids)
+    )
+
+
+async def test_an_offer_is_flagged_ended_only_once_its_message_was_edited(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    offer = uuid4()
+    marked: list[MarkOffersEndedCommand] = []
+    round_with(monkeypatch, ended=[ended_message(offer)], ended_marked=marked)
+
+    await worker.scrape_round(RecordingNotifier(), (CHAT,))
+
+    assert marked == [MarkOffersEndedCommand(ids=[offer])]
+
+
+async def test_an_offer_whose_edit_telegram_refused_stays_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marked: list[MarkOffersEndedCommand] = []
+    round_with(monkeypatch, ended=[ended_message(uuid4())], ended_marked=marked)
+    notifier = RecordingNotifier(edits_work=False)
+
+    await worker.scrape_round(notifier, (CHAT,))
+
+    assert notifier.edits  # it was tried
+    assert marked == []
+
+
+async def test_the_round_counts_what_it_read_and_what_the_store_no_longer_has(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    misses: list[RecordMissesCommand] = []
+    nine = SCRAPED.model_copy(update={"sku": "9"})
+    # Open offers: "1" (read by the walk), "9" (re-read), "7" (the store no longer has it).
+    round_with(
+        monkeypatch,
+        open_offers={"plazavea": ["1", "9", "7"]},
+        reread=[nine],
+        gone=["7"],
+        misses=misses,
+    )
+
+    await worker.scrape_round(RecordingNotifier(), (CHAT,))
+
+    assert misses == [RecordMissesCommand(seen={"plazavea": ["1", "9"]}, gone={"plazavea": ["7"]})]
+
+
+async def test_a_round_with_no_open_offer_counts_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    misses: list[RecordMissesCommand] = []
+    round_with(monkeypatch, misses=misses)
+
+    await worker.scrape_round(RecordingNotifier(), (CHAT,))
+
+    assert misses == []

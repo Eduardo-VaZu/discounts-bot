@@ -54,7 +54,9 @@ from src.use_cases.topics.dependencies import (
     end_offers_handler,
     list_open_offers_handler,
     list_topics_handler,
+    mark_offers_ended_handler,
     mark_offers_published_handler,
+    record_misses_handler,
     report_topics_handler,
     select_topic_offers_handler,
     update_topic_handler,
@@ -62,7 +64,9 @@ from src.use_cases.topics.dependencies import (
 from src.use_cases.topics.end_offers import EndOffersCommand
 from src.use_cases.topics.list_open_offers import ListOpenOffersQuery
 from src.use_cases.topics.list_topics import ListTopicsQuery
+from src.use_cases.topics.mark_offers_ended import MarkOffersEndedCommand
 from src.use_cases.topics.mark_offers_published import MarkOffersPublishedCommand
+from src.use_cases.topics.record_misses import RecordMissesCommand
 from src.use_cases.topics.report_topics import ReportTopicsQuery
 from src.use_cases.topics.select_topic_offers import SelectTopicOffersCommand, TopicOffers
 from src.use_cases.topics.update_topic import UpdateTopicCommand
@@ -171,14 +175,20 @@ async def tell_drops(notifier: Notifier, changes: Sequence[PriceChange]) -> None
 
 
 async def end_offers(notifier: Notifier, allowed: Sequence[int], command: EndOffersCommand) -> None:
-    """Edits the published messages whose offer ended: the price of its product went back up."""
+    """Edits the published messages whose offer ended. An offer is flagged ended only once its
+    edit worked: a refused one is found again by the next sweep."""
     async with AsyncSession(get_engine(), expire_on_commit=False) as session:
         ended = await end_offers_handler(session).handle(command)
     for message in ended:
         if allowed and message.chat_id not in allowed:
             continue
         text = ended_text([(b.text, b.ended) for b in message.blocks])
-        await notifier.edit_topic_message(message.chat_id, message.message_id, text)
+        if not await notifier.edit_topic_message(message.chat_id, message.message_id, text):
+            continue
+        async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+            await mark_offers_ended_handler(session).handle(
+                MarkOffersEndedCommand(ids=message.offer_ids)
+            )
 
 
 async def process_batch(
@@ -207,11 +217,9 @@ async def process_batch(
             sent += batch_sent
             refused += batch_refused
     # A price that went back up ends the offers published at the lower one.
-    rises = {
-        (c.product.store, c.sku): c.product.price for c in changes if c.product.price > c.old_price
-    }
+    rises = [(c.product.store, c.sku) for c in changes if c.product.price > c.old_price]
     if rises:
-        await end_offers(notifier, allowed, EndOffersCommand(prices=rises))
+        await end_offers(notifier, allowed, EndOffersCommand(keys=rises))
     return BatchResult(len(changes), sent, refused)
 
 
@@ -251,9 +259,23 @@ async def scrape_round(notifier: Notifier, allowed: Sequence[int]) -> None:
             for store, skus in open_offers.items()
         }
         unread = {store: skus for store, skus in unread.items() if skus}
+        seen = {
+            store: [sku for sku in skus if (store, sku) in read]
+            for store, skus in open_offers.items()
+        }
+        gone: dict[str, list[str]] = {}
         if unread:
-            async for products in scrape_products_all(STORES, http, unread):
-                await guarded(products)
+            async for reread in scrape_products_all(STORES, http, unread):
+                if reread.found:
+                    seen.setdefault(reread.store, []).extend(p.sku for p in reread.found)
+                    await guarded(reread.found)
+                gone.setdefault(reread.store, []).extend(reread.gone)
+    # A product read again starts its count over; one the store stopped selling adds a miss.
+    # Then every live offer is checked once more, which also retries an edit that failed.
+    if seen or gone:
+        async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+            await record_misses_handler(session).handle(RecordMissesCommand(seen=seen, gone=gone))
+    await end_offers(notifier, allowed, EndOffersCommand())
     for name, store in totals.items():
         logger.info("%s: %s", name, describe(store))
     everything = sum(totals.values(), Counter[str]())

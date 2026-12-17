@@ -11,7 +11,7 @@ from urllib.parse import quote
 from httpx import AsyncClient, HTTPError, Response, TransportError
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
-from src.scraping.store_scraper import StoreScraper
+from src.scraping.store_scraper import Reread, StoreScraper
 from src.use_cases.products.sync_products import ScrapedProduct
 
 logger = logging.getLogger(__name__)
@@ -119,7 +119,7 @@ class VtexScraper(StoreScraper):
 
     async def scrape_products(
         self, http: AsyncClient, skus: Sequence[str]
-    ) -> AsyncIterator[list[ScrapedProduct]]:
+    ) -> AsyncIterator[Reread]:
         # A sku is the product id, and VTEX answers every `fq=productId:<id>` it is given.
         failed_in_a_row = 0
         for chunk in batched(skus, PAGE_SIZE, strict=False):
@@ -148,8 +148,11 @@ class VtexScraper(StoreScraper):
             failed_in_a_row = 0
             # A listing with no category is left alone: its saved category is not guessed.
             self._collect([entry for entry in listings if entry.categories], [], found)
-            if found:
-                yield list(found.values())
+            # Not listed, or listed with nothing to buy: either way the offer cannot be taken.
+            buyable = {entry.product_id for entry in listings if self._buyable(entry)}
+            gone = [sku for sku in chunk if sku not in buyable]
+            if found or gone:
+                yield Reread(self.name, list(found.values()), gone)
 
     async def _read_or_log(
         self,

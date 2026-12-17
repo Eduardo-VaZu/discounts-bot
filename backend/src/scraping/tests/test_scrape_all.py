@@ -4,7 +4,7 @@ from decimal import Decimal
 from httpx import AsyncClient
 
 from src.scraping.scrape_all import scrape_all, scrape_products_all
-from src.scraping.store_scraper import StoreScraper
+from src.scraping.store_scraper import Reread, StoreScraper
 from src.use_cases.products.sync_products import ScrapedProduct
 
 
@@ -34,9 +34,9 @@ class WorkingStore(StoreScraper):
 
     async def scrape_products(
         self, http: AsyncClient, skus: Sequence[str]
-    ) -> AsyncIterator[list[ScrapedProduct]]:
+    ) -> AsyncIterator[Reread]:
         asked.append((self.name, list(skus)))
-        yield [tv(sku, self.name) for sku in skus]
+        yield Reread(self.name, [tv(sku, self.name) for sku in skus], [])
 
 
 class BrokenStore(StoreScraper):
@@ -50,9 +50,9 @@ class BrokenStore(StoreScraper):
 
     async def scrape_products(
         self, http: AsyncClient, skus: Sequence[str]
-    ) -> AsyncIterator[list[ScrapedProduct]]:
+    ) -> AsyncIterator[Reread]:
         raise ValueError("the page changed")
-        yield []
+        yield Reread(self.name, [], [])
 
 
 class HalfwayStore(StoreScraper):
@@ -68,8 +68,8 @@ class HalfwayStore(StoreScraper):
 
     async def scrape_products(
         self, http: AsyncClient, skus: Sequence[str]
-    ) -> AsyncIterator[list[ScrapedProduct]]:
-        yield [tv(skus[0], self.name)]
+    ) -> AsyncIterator[Reread]:
+        yield Reread(self.name, [tv(skus[0], self.name)], [])
         raise ValueError("the second page changed")
 
 
@@ -103,7 +103,7 @@ async def test_a_store_that_fails_while_reread_does_not_stop_the_others() -> Non
             )
         ]
 
-    assert [[(p.store, p.sku) for p in b] for b in batches] == [
+    assert [[(p.store, p.sku) for p in b.found] for b in batches] == [
         [("halfway", "7")],
         [("working", "3")],
     ]

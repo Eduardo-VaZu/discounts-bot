@@ -1,9 +1,20 @@
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Sequence
+from dataclasses import dataclass
 
 from httpx import AsyncClient
 
 from src.use_cases.products.sync_products import ScrapedProduct
+
+
+@dataclass(frozen=True)
+class Reread:
+    """What a store answered about skus it was asked for: `found` buyable now, and `gone`, the
+    asked skus it did not list or no longer sells. Only skus of a request it answered are here."""
+
+    store: str
+    found: list[ScrapedProduct]
+    gone: list[str]
 
 
 class StoreScraper(ABC):
@@ -21,8 +32,7 @@ class StoreScraper(ABC):
         keeps what was already read. A batch is never empty and no product comes twice."""
 
     @abstractmethod
-    def scrape_products(
-        self, http: AsyncClient, skus: Sequence[str]
-    ) -> AsyncIterator[list[ScrapedProduct]]:
-        """Only these products, by the sku this store saved them with, in batches like `scrape`.
-        One the store no longer lists or sells is simply not returned."""
+    def scrape_products(self, http: AsyncClient, skus: Sequence[str]) -> AsyncIterator[Reread]:
+        """Only these products, by the sku this store saved them with, a `Reread` for each
+        request the store answered. A request that fails gives none, so its skus are neither
+        found nor gone."""

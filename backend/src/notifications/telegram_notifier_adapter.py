@@ -25,6 +25,8 @@ PRIVATE_INTERVAL = 1.0
 # A flood ban longer than this is not worth waiting for: the offer stays unrecorded and the next
 # round selects it again.
 MAX_FLOOD_WAIT = 60
+# What Telegram answers to an edit that has nothing left to do.
+NOTHING_TO_EDIT = ("message to edit not found", "message is not modified")
 
 
 class TelegramNotifierAdapter(Notifier):
@@ -81,6 +83,15 @@ class TelegramNotifierAdapter(Notifier):
 
         try:
             await self._paced(chat_id, edit)  # one turn for the edit, even when it needs two calls
+        except TelegramBadRequest as error:
+            if any(done in error.message for done in NOTHING_TO_EDIT):
+                # Deleted by an admin, or already saying this: asking again would change nothing.
+                logger.warning(
+                    "message %s of chat %s needs no edit: %s", message_id, chat_id, error.message
+                )
+                return True
+            logger.exception("could not edit message %s of chat %s", message_id, chat_id)
+            return False
         except TelegramAPIError:
             logger.exception("could not edit message %s of chat %s", message_id, chat_id)
             return False
