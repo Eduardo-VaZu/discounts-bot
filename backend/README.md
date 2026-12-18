@@ -1,7 +1,7 @@
 # backend
 
 SQLModel and Alembic on Python 3.15, managed with uv, and one process, the worker: scraping rounds
-over the JSON API of three VTEX stores (Plaza Vea, Oechsle, Promart; httpx, with Playwright in the
+over the JSON API of three VTEX stores (Plaza Vea, Oechsle, Promart) and the promotions page of Real Plaza (httpx, with Playwright in the
 optional `browser` service) and a Telegram bot (aiogram). It runs in Docker through the root
 Makefile; the `backend-structure` and `migrations` skills say where things go.
 

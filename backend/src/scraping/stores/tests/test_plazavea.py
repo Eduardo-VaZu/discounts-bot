@@ -11,7 +11,12 @@ TECNOLOGIA: dict[str, Any] = {"id": 678, "name": "Tecnología", "children": []}
 
 
 def test_plaza_vea_is_the_first_store_scraped() -> None:
-    assert [store.name for store in STORES] == ["plazavea", "oechsle", "promart"]
+    assert [store.name for store in STORES] == [
+        "plazavea",
+        "oechsle",
+        "promart",
+        "realplaza",
+    ]
 
 
 async def test_plaza_vea_is_read_by_discount_like_the_other_stores(

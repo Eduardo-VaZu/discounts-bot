@@ -2,6 +2,7 @@
 one line in STORES (the backend-structure skill, "Adding a store")."""
 
 from src.scraping.store_scraper import StoreScraper
+from src.scraping.stores.realplaza import RealPlazaScraper
 from src.scraping.stores.vtex import VtexScraper
 
 STORES: list[StoreScraper] = [
@@ -17,6 +18,32 @@ STORES: list[StoreScraper] = [
     # ~290k items: same capped walk. Its legacy discount order is loose but still holds 96-100%
     # of each department's real top 250 (checked live), better than Intelligent Search.
     VtexScraper("promart", "https://www.promart.pe", pages_per_department=5),
+    # Fixed-price promotions per mall (the ones of its sitemap), read from plain HTML.
+    # shortcut: the mall list is fixed here, add a new mall by hand when the sitemap grows.
+    RealPlazaScraper(
+        "https://www.realplaza.com",
+        (
+            "arequipa",
+            "cajamarca",
+            "chiclayo",
+            "cusco",
+            "guardia-civil",
+            "huanuco",
+            "juliaca",
+            "nuevo-chimbote",
+            "piura",
+            "plaza-center-trujillo",
+            "primavera",
+            "pro",
+            "pucallpa",
+            "puruchuco",
+            "salaverry",
+            "santa-clara",
+            "sullana",
+            "trujillo",
+            "villa-maria",
+        ),
+    ),
 ]
 
 __all__ = ["STORES"]

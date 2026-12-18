@@ -12,7 +12,12 @@ HERRAMIENTAS: dict[str, Any] = {"id": 17, "name": "Herramientas", "children": []
 
 
 def test_promart_is_scraped_after_oechsle() -> None:
-    assert [store.name for store in STORES] == ["plazavea", "oechsle", "promart"]
+    assert [store.name for store in STORES] == [
+        "plazavea",
+        "oechsle",
+        "promart",
+        "realplaza",
+    ]
 
 
 async def test_promart_products_keep_both_prices_and_a_product_without_discount_is_saved(
