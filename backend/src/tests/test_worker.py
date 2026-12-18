@@ -679,6 +679,29 @@ async def test_only_the_biggest_drops_of_a_batch_are_told_and_the_rest_counted(
     assert texts[-1] == more_drops_text(2)
 
 
+async def test_a_round_tells_a_limited_number_of_drops_and_counts_the_rest_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # After a long pause every batch has drops: a chat gets the first ones, then one line.
+    monkeypatch.setattr(worker, "DROPS_PER_ROUND", 12)
+    round_with(monkeypatch, changes=drops_of(10))
+
+    async def three_batches(_stores: object, _http: object) -> AsyncIterator[list[ScrapedProduct]]:
+        for _ in range(3):
+            yield [SCRAPED]
+
+    monkeypatch.setattr(worker, "scrape_all", three_batches)
+    notifier = RecordingNotifier()
+    notifier.chats = [42]
+
+    await worker.scrape_round(notifier, ())
+
+    texts = [t for _, _, t in told_to_subscribers(notifier)]
+    assert len(texts) == 12 + 1
+    assert texts[-1] == more_drops_text(30 - 12)
+    assert texts.count(more_drops_text(30 - 12)) == 1
+
+
 async def test_a_chat_that_cannot_be_reached_gets_one_try_and_not_the_rest_of_the_batch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -783,7 +806,9 @@ async def test_a_topic_fill_waits_for_the_batch_that_is_being_published(
 
     monkeypatch.setattr(worker, "backfill_topic", backfill_topic)
     notifier = GatedNotifier()
-    batch = asyncio.create_task(worker.process_batch(notifier, (CHAT,), [SCRAPED]))
+    batch = asyncio.create_task(
+        worker.process_batch(notifier, (CHAT,), [SCRAPED], worker.DropBudget(8))
+    )
     await notifier.first_send.wait()
     fill = asyncio.create_task(worker.fill_topic(notifier, (CHAT,), CHAT, THREAD))
 
@@ -804,7 +829,7 @@ async def test_a_batch_that_fails_does_not_keep_publishing_locked(
     notifier = RecordingNotifier()
 
     with pytest.raises(RuntimeError):
-        await worker.process_batch(notifier, (CHAT,), [SCRAPED])
+        await worker.process_batch(notifier, (CHAT,), [SCRAPED], worker.DropBudget(8))
     await asyncio.wait_for(worker.fill_topic(notifier, (CHAT,), CHAT, THREAD), timeout=1)
 
     assert notifier.topic_texts == [(CHAT, THREAD, offer_text(CONTRACT))]

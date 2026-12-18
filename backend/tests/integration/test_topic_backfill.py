@@ -242,7 +242,7 @@ async def test_a_round_and_a_topic_fill_at_once_do_not_repeat_offers_or_pass_the
 
     # /tema creates a topic while a round is publishing its batch: both look at the same hour.
     await asyncio.gather(
-        worker.process_batch(notifier, (), scraped),
+        worker.process_batch(notifier, (), scraped, worker.DropBudget(8)),
         worker.fill_topic(notifier, (), CHAT, THREAD),
     )
 

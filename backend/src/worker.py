@@ -6,6 +6,7 @@ import logging
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from typing import NamedTuple, Protocol
 
 from aiogram import Bot, Dispatcher
@@ -77,6 +78,10 @@ REPORT_INTERVAL_SECONDS = 3600
 # The drops of a batch each chat is told one by one; the rest are only counted, so one scraping
 # batch never fills a chat with offers.
 DROPS_SHOWN = 8
+# The most drops a chat is told in one round, over all its batches: after a pause of hours (a
+# laptop asleep) hundreds of prices have moved, and a chat would get a message for each. The rest
+# are counted in one line at the end of the round.
+DROPS_PER_ROUND = 40
 # A topic that refuses this many offers in a row (a deleted thread, a bot without permission) gets
 # no more of its batch. Not the first refusal: one offer with a text Telegram rejects would block
 # its whole topic, since it is always first by discount.
@@ -102,6 +107,14 @@ def configure_logging(level: str) -> None:
     logging.basicConfig(level=level.upper(), format=LOG_FORMAT)
     # One INFO line per request would fill the log of a round that makes thousands.
     logging.getLogger("httpx").setLevel(logging.WARNING)
+
+
+@dataclass
+class DropBudget:
+    """The drops a round may still tell each chat, and how many it left untold."""
+
+    left: int
+    untold: int = 0
 
 
 class BatchResult(NamedTuple):
@@ -157,21 +170,30 @@ async def publish_topic_offers(
     return delivered_count, refused_total
 
 
-async def tell_drops(notifier: Notifier, changes: Sequence[PriceChange]) -> None:
+async def tell_drops(
+    notifier: Notifier, changes: Sequence[PriceChange], budget: DropBudget
+) -> None:
     """Tells every subscriber the biggest price drops of a batch, each as its own message like
-    any offer. A chat that cannot be reached gets one try, not the rest of the batch."""
+    any offer, while the round's budget lasts. A chat that cannot be reached gets one try, not
+    the rest of the batch."""
     drops = biggest_drops(changes)
-    if not drops:
+    shown = drops[: min(DROPS_SHOWN, budget.left)]
+    budget.left -= len(shown)
+    budget.untold += len(drops) - len(shown)
+    if not shown:
         return
     for chat_id in await notifier.subscribers():
-        for change in drops[:DROPS_SHOWN]:
+        for change in shown:
             if await send_offer(notifier, chat_id, None, change.product, change.old_price) is None:
                 break
-        else:
-            if len(drops) > DROPS_SHOWN:
-                await notifier.notify_topic(
-                    chat_id, None, more_drops_text(len(drops) - DROPS_SHOWN)
-                )
+
+
+async def tell_untold_drops(notifier: Notifier, budget: DropBudget) -> None:
+    """One line to each subscriber with the drops the round did not tell."""
+    if not budget.untold:
+        return
+    for chat_id in await notifier.subscribers():
+        await notifier.notify_topic(chat_id, None, more_drops_text(budget.untold))
 
 
 async def end_offers(notifier: Notifier, allowed: Sequence[int], command: EndOffersCommand) -> None:
@@ -192,14 +214,17 @@ async def end_offers(notifier: Notifier, allowed: Sequence[int], command: EndOff
 
 
 async def process_batch(
-    notifier: Notifier, allowed: Sequence[int], products: Sequence[ScrapedProduct]
+    notifier: Notifier,
+    allowed: Sequence[int],
+    products: Sequence[ScrapedProduct],
+    drops: DropBudget,
 ) -> BatchResult:
     """What a round does with each batch it reads, a walked one or a re-read one: it is saved,
     its price drops and its offers go out, and a price that went back up ends offers."""
     async with AsyncSession(get_engine(), expire_on_commit=False) as session:
         changes = await sync_products_handler(session).handle(SyncProductsCommand(products))
     # It goes before the topics: the price change is saved and never detected again.
-    await tell_drops(notifier, changes)
+    await tell_drops(notifier, changes, drops)
     async with PUBLISHING:
         async with AsyncSession(get_engine(), expire_on_commit=False) as session:
             topic_offers = await select_topic_offers_handler(session).handle(
@@ -228,12 +253,13 @@ async def scrape_round(notifier: Notifier, allowed: Sequence[int]) -> None:
     failed: list[int] = []
     # By store: products, price changes, offers sent and offers refused.
     totals: dict[str, Counter[str]] = {}
+    drops = DropBudget(DROPS_PER_ROUND)
 
     async def guarded(products: list[ScrapedProduct]) -> None:
         """One batch that fails (a database blink, a bad product) costs that batch: the products
         the next round reads again are saved then, and the rest of this round goes on."""
         try:
-            result = await process_batch(notifier, allowed, products)
+            result = await process_batch(notifier, allowed, products, drops)
         except Exception:
             failed.append(len(products))
             logger.exception("a batch of %d products failed, going on", len(products))
@@ -276,6 +302,7 @@ async def scrape_round(notifier: Notifier, allowed: Sequence[int]) -> None:
         async with AsyncSession(get_engine(), expire_on_commit=False) as session:
             await record_misses_handler(session).handle(RecordMissesCommand(seen=seen, gone=gone))
     await end_offers(notifier, allowed, EndOffersCommand())
+    await tell_untold_drops(notifier, drops)
     for name, store in totals.items():
         logger.info("%s: %s", name, describe(store))
     everything = sum(totals.values(), Counter[str]())
