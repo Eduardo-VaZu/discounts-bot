@@ -4,10 +4,12 @@ healthcheck reads, in one process. Like main.py for the app, it only wires thing
 import asyncio
 import logging
 import math
+import shutil
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import NamedTuple, Protocol
 
 from aiogram import Bot, Dispatcher
@@ -20,7 +22,7 @@ from src.bot.messages import ended_text, more_drops_text, report_text
 from src.bot.offer_delivery import biggest_drops, send_offer
 from src.bot.topic_router import router as topic_router
 from src.config import get_engine, get_settings
-from src.healthcheck import HEARTBEAT, ROUND_DONE
+from src.healthcheck import HEARTBEAT, ROUND_MARKS
 from src.notifications import Notifier
 from src.notifications.log_notifier_adapter import LogNotifierAdapter
 from src.notifications.telegram_notifier_adapter import TelegramNotifierAdapter
@@ -283,9 +285,9 @@ async def process_batch(
 
 async def scrape_round(
     notifier: Notifier, allowed: Sequence[int], stores: Sequence[StoreScraper], drops: DropBudget
-) -> None:
+) -> dict[str, int]:
     """One round over `stores`: in production the stores of a round are one, so a slow or failing
-    store never holds back the others."""
+    store never holds back the others. Gives the products it read from each store."""
     started = time.monotonic()
     failed: list[int] = []
     # By store: products, price changes, offers sent and offers refused.
@@ -353,6 +355,7 @@ async def scrape_round(
     )
     if failed:
         logger.warning("round ended with %d batch failed (%d products)", len(failed), sum(failed))
+    return {store.name: totals.get(store.name, Counter())["products"] for store in stores}
 
 
 def describe(counts: Counter[str]) -> str:
@@ -383,6 +386,20 @@ async def report_forever(notifier: Notifier, allowed: Sequence[int]) -> None:
             logger.exception("hourly report failed")
 
 
+def mark_round(store: str) -> None:
+    ROUND_MARKS.mkdir(parents=True, exist_ok=True)
+    (ROUND_MARKS / store).touch()
+
+
+def reset_round_marks(marks: Path, stores: Sequence[StoreScraper]) -> None:
+    """A fresh start: a mark of a store that was taken off would turn the worker unhealthy, and
+    each store has its whole limit before the healthcheck complains."""
+    shutil.rmtree(marks, ignore_errors=True)
+    marks.mkdir(parents=True)
+    for store in stores:
+        (marks / store.name).touch()
+
+
 def rest_seconds(interval_minutes: int, elapsed: float) -> float:
     """The pause before a store's next round: the interval counts from the start of the round, so
     a long round does not push the next one back."""
@@ -404,8 +421,12 @@ async def scrape_forever(
         # One that hangs is cancelled at its limit, so a stuck request cannot stop the worker.
         try:
             async with asyncio.timeout(round_limit_seconds):
-                await scrape_round(notifier, allowed, stores, drops)
-            ROUND_DONE.touch()
+                read = await scrape_round(notifier, allowed, stores, drops)
+            # A store that failed is logged and skipped by the round, so only a store that gave
+            # products counts as having done its round.
+            for store in stores:
+                if read.get(store.name):
+                    mark_round(store.name)
         except TimeoutError:
             logger.error(
                 "scraping round exceeded its limit of %.0f s and was cancelled", round_limit_seconds
@@ -521,7 +542,7 @@ def warn_if_nobody_is_allowed(allowed: Sequence[int]) -> None:
 async def main() -> None:
     settings = get_settings()
     configure_logging(settings.log_level)
-    ROUND_DONE.touch()  # the first round has its whole limit before the healthcheck complains
+    reset_round_marks(ROUND_MARKS, STORES)
     limit = settings.scrape_round_limit_minutes * 60
     if not STORES:
         logger.warning("no store in src/scraping/stores: the rounds find nothing")

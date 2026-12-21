@@ -899,12 +899,13 @@ async def test_a_round_that_hangs_is_cancelled_after_its_limit_and_the_next_one_
         _allowed: Sequence[int],
         _stores: Sequence[StoreScraper],
         _drops: worker.DropBudget,
-    ) -> None:
+    ) -> dict[str, int]:
         rounds.append(object())
         await asyncio.Event().wait()
+        return {}
 
     monkeypatch.setattr(worker, "scrape_round", hanging)
-    monkeypatch.setattr(worker, "ROUND_DONE", tmp_path / "round")
+    monkeypatch.setattr(worker, "ROUND_MARKS", tmp_path / "rounds")
     loop = asyncio.create_task(
         worker.scrape_forever(RecordingNotifier(), 0, (), 0.01, worker.STORES, budget())
     )
@@ -913,33 +914,34 @@ async def test_a_round_that_hangs_is_cancelled_after_its_limit_and_the_next_one_
     loop.cancel()
 
     assert "exceeded its limit" in caplog.text
-    assert not (tmp_path / "round").exists()  # a round that did not finish is not a finished one
+    assert not (tmp_path / "rounds").exists()  # a round that did not finish is not a finished one
 
 
 async def test_a_round_that_finishes_is_marked_and_one_that_fails_is_not(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     rounds: list[object] = []
-    done = tmp_path / "round"
+    done = tmp_path / "rounds"
 
     async def failing(
         _notifier: Notifier,
         _allowed: Sequence[int],
         _stores: Sequence[StoreScraper],
         _drops: worker.DropBudget,
-    ) -> None:
+    ) -> dict[str, int]:
         rounds.append(object())
         raise RuntimeError("database restarting")
 
     async def working(
         _notifier: Notifier,
         _allowed: Sequence[int],
-        _stores: Sequence[StoreScraper],
+        stores: Sequence[StoreScraper],
         _drops: worker.DropBudget,
-    ) -> None:
+    ) -> dict[str, int]:
         rounds.append(object())
+        return {store.name: 10 for store in stores}
 
-    monkeypatch.setattr(worker, "ROUND_DONE", done)
+    monkeypatch.setattr(worker, "ROUND_MARKS", done)
     monkeypatch.setattr(worker, "scrape_round", failing)
     loop = asyncio.create_task(
         worker.scrape_forever(RecordingNotifier(), 0, (), 5, worker.STORES, budget())
@@ -955,7 +957,7 @@ async def test_a_round_that_finishes_is_marked_and_one_that_fails_is_not(
     await asyncio.wait_for(next_rounds(rounds, 3), timeout=2)
     await asyncio.sleep(0.05)  # the round returns, then the loop marks it
     loop.cancel()
-    assert done.exists()
+    assert sorted(mark.name for mark in done.iterdir()) == sorted(s.name for s in worker.STORES)
 
 
 async def test_a_round_logs_one_line_for_each_store_and_one_for_itself(
@@ -1084,18 +1086,19 @@ async def test_each_store_has_its_own_loop(monkeypatch: pytest.MonkeyPatch, tmp_
         _allowed: Sequence[int],
         stores: Sequence[StoreScraper],
         _drops: worker.DropBudget,
-    ) -> None:
+    ) -> dict[str, int]:
         assert len(stores) == 1
         rounds.append(stores[0].name)
         if stores[0].name == "plazavea":
             await asyncio.Event().wait()  # a store that never finishes its round
+        return {stores[0].name: 1}
 
     async def others_went_on() -> None:
         while rounds.count("oechsle") < 3:
             await asyncio.sleep(0.005)
 
     monkeypatch.setattr(worker, "scrape_round", fake_round)
-    monkeypatch.setattr(worker, "ROUND_DONE", tmp_path / "round")
+    monkeypatch.setattr(worker, "ROUND_MARKS", tmp_path / "rounds")
     loops = asyncio.create_task(worker.scrape_stores(RecordingNotifier(), 0, (), 5))
 
     await asyncio.wait_for(others_went_on(), timeout=2)
@@ -1154,3 +1157,52 @@ async def test_the_stores_share_the_drops_they_may_tell_in_a_window(
     assert len([t for t in texts if "▼" in t]) == 12  # 8, then the 4 that were left
     assert texts.count(more_drops_text(2)) == 1
     assert texts.count(more_drops_text(6)) == 1
+
+
+async def test_a_round_that_read_nothing_from_a_store_does_not_mark_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    rounds: list[object] = []
+    marks = tmp_path / "rounds"
+
+    async def reads_one_store(
+        _notifier: Notifier,
+        _allowed: Sequence[int],
+        _stores: Sequence[StoreScraper],
+        _drops: worker.DropBudget,
+    ) -> dict[str, int]:
+        rounds.append(object())
+        return {"plazavea": 7000, "oechsle": 0}  # a store that fails is logged, not raised
+
+    monkeypatch.setattr(worker, "ROUND_MARKS", marks)
+    monkeypatch.setattr(worker, "scrape_round", reads_one_store)
+    stores = [s for s in worker.STORES if s.name in ("plazavea", "oechsle")]
+    loop = asyncio.create_task(
+        worker.scrape_forever(RecordingNotifier(), 0, (), 5, stores, budget())
+    )
+    await asyncio.wait_for(next_rounds(rounds, 1), timeout=2)
+    await asyncio.sleep(0.05)
+    loop.cancel()
+
+    assert [mark.name for mark in marks.iterdir()] == ["plazavea"]
+
+
+async def test_a_round_gives_the_products_it_read_from_each_store(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    round_with(monkeypatch)
+
+    read = await worker.scrape_round(RecordingNotifier(), (CHAT,), worker.STORES, budget())
+
+    assert read["plazavea"] == 1
+    assert sum(read.values()) == 1  # the stores that gave nothing count 0
+
+
+def test_a_start_leaves_one_fresh_mark_for_each_store_and_no_old_one(tmp_path: Path) -> None:
+    marks = tmp_path / "rounds"
+    marks.mkdir()
+    (marks / "a store that was taken off").touch()
+
+    worker.reset_round_marks(marks, worker.STORES)
+
+    assert sorted(mark.name for mark in marks.iterdir()) == sorted(s.name for s in worker.STORES)

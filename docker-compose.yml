@@ -114,8 +114,8 @@ services:
       SCRAPE_ROUND_LIMIT_MINUTES: ${SCRAPE_ROUND_LIMIT_MINUTES:-60}
       BROWSER_WS_ENDPOINT: ws://browser:3000/
     volumes: *backend-volumes
-    # Healthy while the loop touches its heartbeat (every 30 s) and a round finished within twice
-    # the interval plus the round limit.
+    # Healthy while the loop touches its heartbeat (every 30 s) and every store finished a round
+    # that read products within twice the interval plus the round limit.
     healthcheck:
       test: ["CMD", "python", "-m", "src.healthcheck"]
       interval: 10s
