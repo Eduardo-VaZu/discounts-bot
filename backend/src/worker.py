@@ -23,7 +23,7 @@ from src.healthcheck import HEARTBEAT, ROUND_DONE
 from src.notifications import Notifier
 from src.notifications.log_notifier_adapter import LogNotifierAdapter
 from src.notifications.telegram_notifier_adapter import TelegramNotifierAdapter
-from src.scraping import new_http_client, scrape_all, scrape_products_all
+from src.scraping import StoreScraper, new_http_client, scrape_all, scrape_products_all
 from src.scraping.stores import STORES
 from src.use_cases.products import CategoryContract, ProductContract
 from src.use_cases.products.dependencies import (
@@ -90,6 +90,12 @@ REFUSALS_BEFORE_SKIP = 3
 # command read the same records and the hour's count, and without it both send the same offer.
 # One for every topic: all of them go to one chat whose sends are paced anyway.
 PUBLISHING = asyncio.Lock()
+# The loops of the stores end offers at the same time; one sweep at a time keeps two of them from
+# editing the same message.
+ENDING = asyncio.Lock()
+# The least a store rests, as a share of the interval, so a round as long as the interval does not
+# turn into one request storm without pause.
+MIN_REST_SHARE = 0.1
 
 
 class Polling(Protocol):
@@ -199,18 +205,19 @@ async def tell_untold_drops(notifier: Notifier, budget: DropBudget) -> None:
 async def end_offers(notifier: Notifier, allowed: Sequence[int], command: EndOffersCommand) -> None:
     """Edits the published messages whose offer ended. An offer is flagged ended only once its
     edit worked: a refused one is found again by the next sweep."""
-    async with AsyncSession(get_engine(), expire_on_commit=False) as session:
-        ended = await end_offers_handler(session).handle(command)
-    for message in ended:
-        if allowed and message.chat_id not in allowed:
-            continue
-        text = ended_text([(b.text, b.ended) for b in message.blocks])
-        if not await notifier.edit_topic_message(message.chat_id, message.message_id, text):
-            continue
+    async with ENDING:
         async with AsyncSession(get_engine(), expire_on_commit=False) as session:
-            await mark_offers_ended_handler(session).handle(
-                MarkOffersEndedCommand(ids=message.offer_ids)
-            )
+            ended = await end_offers_handler(session).handle(command)
+        for message in ended:
+            if allowed and message.chat_id not in allowed:
+                continue
+            text = ended_text([(b.text, b.ended) for b in message.blocks])
+            if not await notifier.edit_topic_message(message.chat_id, message.message_id, text):
+                continue
+            async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+                await mark_offers_ended_handler(session).handle(
+                    MarkOffersEndedCommand(ids=message.offer_ids)
+                )
 
 
 async def process_batch(
@@ -248,7 +255,11 @@ async def process_batch(
     return BatchResult(len(changes), sent, refused)
 
 
-async def scrape_round(notifier: Notifier, allowed: Sequence[int]) -> None:
+async def scrape_round(
+    notifier: Notifier, allowed: Sequence[int], stores: Sequence[StoreScraper]
+) -> None:
+    """One round over `stores`: in production the stores of a round are one, so a slow or failing
+    store never holds back the others."""
     started = time.monotonic()
     failed: list[int] = []
     # By store: products, price changes, offers sent and offers refused.
@@ -273,13 +284,16 @@ async def scrape_round(notifier: Notifier, allowed: Sequence[int]) -> None:
     async with new_http_client() as http:
         read: set[tuple[str, str]] = set()
         # Each batch is saved as it comes: the bot sees a department as soon as it is read.
-        async for products in scrape_all(STORES, http):
+        async for products in scrape_all(stores, http):
             read.update((p.store, p.sku) for p in products)
             await guarded(products)
         # A store that reads only the top of each department never meets again a product that
         # left it, so the open offers the walk did not read are asked for one by one.
         async with AsyncSession(get_engine(), expire_on_commit=False) as session:
             open_offers = await list_open_offers_handler(session).handle(ListOpenOffersQuery())
+        # The offers of the stores this round did not read are not its to count.
+        names = {store.name for store in stores}
+        open_offers = {store: skus for store, skus in open_offers.items() if store in names}
         unread = {
             store: [sku for sku in skus if (store, sku) not in read]
             for store, skus in open_offers.items()
@@ -291,7 +305,7 @@ async def scrape_round(notifier: Notifier, allowed: Sequence[int]) -> None:
         }
         gone: dict[str, list[str]] = {}
         if unread:
-            async for reread in scrape_products_all(STORES, http, unread):
+            async for reread in scrape_products_all(stores, http, unread):
                 if reread.found:
                     seen.setdefault(reread.store, []).extend(p.sku for p in reread.found)
                     await guarded(reread.found)
@@ -306,7 +320,12 @@ async def scrape_round(notifier: Notifier, allowed: Sequence[int]) -> None:
     for name, store in totals.items():
         logger.info("%s: %s", name, describe(store))
     everything = sum(totals.values(), Counter[str]())
-    logger.info("round done in %.0f s: %s", time.monotonic() - started, describe(everything))
+    logger.info(
+        "round done in %.0f s (%s): %s",
+        time.monotonic() - started,
+        ", ".join(store.name for store in stores),
+        describe(everything),
+    )
     if failed:
         logger.warning("round ended with %d batch failed (%d products)", len(failed), sum(failed))
 
@@ -339,15 +358,27 @@ async def report_forever(notifier: Notifier, allowed: Sequence[int]) -> None:
             logger.exception("hourly report failed")
 
 
+def rest_seconds(interval_minutes: int, elapsed: float) -> float:
+    """The pause before a store's next round: the interval counts from the start of the round, so
+    a long round does not push the next one back."""
+    interval = interval_minutes * 60
+    return max(interval - elapsed, interval * MIN_REST_SHARE)
+
+
 async def scrape_forever(
-    notifier: Notifier, interval_minutes: int, allowed: Sequence[int], round_limit_seconds: float
+    notifier: Notifier,
+    interval_minutes: int,
+    allowed: Sequence[int],
+    round_limit_seconds: float,
+    stores: Sequence[StoreScraper],
 ) -> None:
     while True:
+        started = time.monotonic()
         # A failed round (the database restarting, say) is logged; the next one runs on time.
         # One that hangs is cancelled at its limit, so a stuck request cannot stop the worker.
         try:
             async with asyncio.timeout(round_limit_seconds):
-                await scrape_round(notifier, allowed)
+                await scrape_round(notifier, allowed, stores)
             ROUND_DONE.touch()
         except TimeoutError:
             logger.error(
@@ -355,7 +386,20 @@ async def scrape_forever(
             )
         except Exception:
             logger.exception("scraping round failed")
-        await asyncio.sleep(interval_minutes * 60)
+        await asyncio.sleep(rest_seconds(interval_minutes, time.monotonic() - started))
+
+
+async def scrape_stores(
+    notifier: Notifier, interval_minutes: int, allowed: Sequence[int], round_limit_seconds: float
+) -> None:
+    """A loop for each store, with its own rounds, limit and pauses: a store that hangs or fails
+    costs its own round, and a new store in STORES needs no change here."""
+    await asyncio.gather(
+        *(
+            scrape_forever(notifier, interval_minutes, allowed, round_limit_seconds, [store])
+            for store in STORES
+        )
+    )
 
 
 async def search_products(query: SearchProductsQuery) -> list[ProductContract]:
@@ -457,7 +501,7 @@ async def main() -> None:
     interval = settings.scrape_interval_minutes
     if not settings.telegram_bot_token:
         logger.warning("TELEGRAM_BOT_TOKEN is empty: no bot, the price changes are only logged")
-        await asyncio.gather(heartbeat(), scrape_forever(LogNotifierAdapter(), interval, (), limit))
+        await asyncio.gather(heartbeat(), scrape_stores(LogNotifierAdapter(), interval, (), limit))
         return
     allowed = settings.telegram_chat_ids
     warn_if_nobody_is_allowed(allowed)
@@ -487,7 +531,7 @@ async def main() -> None:
     dispatcher.include_router(topic_router)
     await asyncio.gather(
         heartbeat(),
-        scrape_forever(notifier, interval, allowed, limit),
+        scrape_stores(notifier, interval, allowed, limit),
         report_forever(notifier, allowed),
         poll(dispatcher, bot),
     )

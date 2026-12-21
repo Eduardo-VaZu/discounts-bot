@@ -354,8 +354,9 @@ JSON.
 
 ### One process
 
-- `src/worker.py`: the bootstrap and the only process. It runs a scraping round
-  every `SCRAPE_INTERVAL_MINUTES`, the Telegram bot (polling, so no public URL is needed) and the
+- `src/worker.py`: the bootstrap and the only process. It runs one loop per store
+  (a round, then `SCRAPE_INTERVAL_MINUTES` of rest, each round with its own
+  `SCRAPE_ROUND_LIMIT_MINUTES`), the Telegram bot (polling, so no public URL is needed) and the
   heartbeat its healthcheck reads. It is the composition root of the worker: it picks the
   notifier and gives the bot its handlers.
 
@@ -366,7 +367,7 @@ backend/src/
   worker.py                       bootstrap of the worker
   scraping/                       edge: reads the stores
     store_scraper.py              the port every store implements: name, scrape(http)
-    scrape_all.py                 one store at a time; a store that fails is logged and skipped
+    scrape_all.py                 stores at the same time (merge.py), one request at a time to each; a store that fails is logged and skipped
     http_client.py                new_http_client(): headers, timeout, retries, shared per round
     browser.py                    open_browser(): a Chromium of the browser service
     stores/__init__.py            STORES, the list the worker scrapes (empty in a new project)
