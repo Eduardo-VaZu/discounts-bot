@@ -25,6 +25,11 @@ class StoreScraper(ABC):
     def name(self) -> str:
         """The store's short name, saved with each product and listed by /tiendas."""
 
+    @property
+    def interval_minutes(self) -> int | None:
+        """Minutes between the rounds of this store; None leaves it to SCRAPE_INTERVAL_MINUTES."""
+        return None
+
     @abstractmethod
     def scrape(self, http: AsyncClient) -> AsyncIterator[list[ScrapedProduct]]:
         """Its products in batches, each one ready to save (a department, a page): an async

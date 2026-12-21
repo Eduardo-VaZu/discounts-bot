@@ -80,21 +80,28 @@ class VtexScraper(StoreScraper):
         internal_departments: frozenset[str] = frozenset(),
         pause_seconds: float = 0.5,
         pages_per_department: int | None = None,
+        interval_minutes: int | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         """`internal_departments`: the store's own plumbing departments, with thousands of
         subcategories and no product to buy. `pages_per_department`: None reads every product;
-        a number reads only that many pages of each department, biggest discount first."""
+        a number reads only that many pages of each department, biggest discount first.
+        `interval_minutes`: how often to read this store, None for the general interval."""
         self._name = name
         self._base_url = base_url
         self._internal_departments = internal_departments
         self._pause_seconds = pause_seconds
         self._pages_per_department = pages_per_department
+        self._interval_minutes = interval_minutes
         self._sleep = sleep
 
     @property
     def name(self) -> str:
         return self._name
+
+    @property
+    def interval_minutes(self) -> int | None:
+        return self._interval_minutes
 
     async def scrape(self, http: AsyncClient) -> AsyncIterator[list[ScrapedProduct]]:
         tree = await self._get(http, f"/api/catalog_system/pub/category/tree/{TREE_DEPTH}", {})

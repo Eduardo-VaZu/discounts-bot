@@ -90,15 +90,21 @@ class RealPlazaScraper(StoreScraper):
         self,
         base_url: str,
         malls: Sequence[str],
+        interval_minutes: int | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._base_url = base_url
         self._malls = malls
+        self._interval_minutes = interval_minutes
         self._sleep = sleep
 
     @property
     def name(self) -> str:
         return "realplaza"
+
+    @property
+    def interval_minutes(self) -> int | None:
+        return self._interval_minutes
 
     async def scrape(self, http: AsyncClient) -> AsyncIterator[list[ScrapedProduct]]:
         seen: set[str] = set()

@@ -24,6 +24,7 @@ from src.bot.messages import (
 from src.bot.topic_router import router as topic_router
 from src.notifications import Notifier
 from src.scraping import Reread, StoreScraper
+from src.scraping.stores.vtex import VtexScraper
 from src.use_cases.products import ProductContract
 from src.use_cases.products.sync_products import PriceChange, ScrapedProduct, SyncProductsCommand
 from src.use_cases.topics.backfill_topic import BackfillTopicCommand
@@ -1203,6 +1204,62 @@ def test_a_start_leaves_one_fresh_mark_for_each_store_and_no_old_one(tmp_path: P
     marks.mkdir()
     (marks / "a store that was taken off").touch()
 
-    worker.reset_round_marks(marks, worker.STORES)
+    worker.reset_round_marks(marks, worker.STORES, 60)
 
     assert sorted(mark.name for mark in marks.iterdir()) == sorted(s.name for s in worker.STORES)
+
+
+def test_a_store_without_its_own_interval_rests_the_general_one() -> None:
+    assert worker.interval_of(VtexScraper("a", "https://a.test"), 60) == 60
+    assert worker.interval_of(VtexScraper("a", "https://a.test", interval_minutes=360), 60) == 360
+
+
+def test_an_interval_under_a_minute_is_refused() -> None:
+    with pytest.raises(ValueError, match="a: interval_minutes"):
+        worker.interval_of(VtexScraper("a", "https://a.test", interval_minutes=0), 60)
+
+
+async def test_each_store_loop_rests_its_own_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[tuple[str, int]] = []
+
+    async def loop(
+        _notifier: Notifier,
+        interval_minutes: int,
+        _allowed: Sequence[int],
+        _limit: float,
+        stores: Sequence[StoreScraper],
+        _drops: worker.DropBudget,
+    ) -> None:
+        started.append((stores[0].name, interval_minutes))
+
+    monkeypatch.setattr(worker, "scrape_forever", loop)
+    monkeypatch.setattr(
+        worker,
+        "STORES",
+        [
+            VtexScraper("fast", "https://fast.test"),
+            VtexScraper("slow", "https://slow.test", interval_minutes=360),
+        ],
+    )
+
+    await worker.scrape_stores(RecordingNotifier(), 60, (), 5)
+
+    assert sorted(started) == [("fast", 60), ("slow", 360)]
+
+
+def test_a_mark_keeps_the_interval_of_its_store(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    marks = tmp_path / "rounds"
+    monkeypatch.setattr(worker, "ROUND_MARKS", marks)
+    stores = [
+        VtexScraper("fast", "https://fast.test"),
+        VtexScraper("slow", "https://s.test", interval_minutes=360),
+    ]
+
+    worker.reset_round_marks(marks, stores, 60)
+    assert (marks / "fast").read_text() == "60"
+    assert (marks / "slow").read_text() == "360"
+
+    worker.mark_round("fast", 45)
+    assert (marks / "fast").read_text() == "45"

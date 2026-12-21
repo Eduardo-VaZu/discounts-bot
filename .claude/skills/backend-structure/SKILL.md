@@ -394,7 +394,8 @@ never import an edge.
 2. Read through the `http` client it receives. Prefer the store's JSON API (VTEX stores answer
    `/api/catalog_system/pub/products/search`) over HTML; if a store needs HTML, add a parser with `make add-backend`; use
    `async with open_browser() as browser:` only when the store needs JavaScript or rejects plain HTTP.
-3. One line in `STORES`.
+3. One line in `STORES`. A store that needs another pace than `SCRAPE_INTERVAL_MINUTES` takes
+   `interval_minutes=<n>` there; the healthcheck judges it by that interval.
 4. A unit test beside it, `stores/tests/test_<store>.py`, over a saved response
    (`httpx.MockTransport`): never the live site in a test.
 

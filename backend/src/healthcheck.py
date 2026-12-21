@@ -20,20 +20,25 @@ def healthy(
     now: float,
 ) -> bool:
     """The loop is alive (it touches the heartbeat every 30 s) and every store finished a round
-    within two intervals plus the limit of one round: a store that hangs or reads nothing turns
-    the worker unhealthy even while the others go on. File times are wall clock: the laptop
-    suspends, and a monotonic clock would not move while it sleeps."""
+    within two intervals (its own, or the general one) plus the limit of one round: a store that
+    hangs or reads nothing turns the worker unhealthy even while the others go on. File times are
+    wall clock: the laptop suspends, and a monotonic clock would not move while it sleeps."""
     try:
         beat_age = now - heartbeat.stat().st_mtime
-        round_ages = [now - mark.stat().st_mtime for mark in round_marks.iterdir()]
+        late = [
+            now - mark.stat().st_mtime
+            > (2 * _interval_of(mark, interval_minutes) + round_limit_minutes) * 60
+            for mark in round_marks.iterdir()
+        ]
     except FileNotFoundError:
         return False
-    max_round_age = (2 * interval_minutes + round_limit_minutes) * 60
-    return (
-        beat_age <= HEARTBEAT_MAX_AGE_SECONDS
-        and bool(round_ages)
-        and all(age <= max_round_age for age in round_ages)
-    )
+    return beat_age <= HEARTBEAT_MAX_AGE_SECONDS and bool(late) and not any(late)
+
+
+def _interval_of(mark: Path, general_minutes: int) -> int:
+    """The interval the loop of a store wrote in its mark; the general one when it wrote none."""
+    text = mark.read_text().strip()
+    return int(text) if text.isdigit() and int(text) >= 1 else general_minutes
 
 
 if __name__ == "__main__":

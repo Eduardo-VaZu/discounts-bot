@@ -386,18 +386,28 @@ async def report_forever(notifier: Notifier, allowed: Sequence[int]) -> None:
             logger.exception("hourly report failed")
 
 
-def mark_round(store: str) -> None:
+def interval_of(store: StoreScraper, general_minutes: int) -> int:
+    """How often a store is read: its own interval, or the general one."""
+    if store.interval_minutes is None:
+        return general_minutes
+    if store.interval_minutes < 1:
+        raise ValueError(f"{store.name}: interval_minutes must be at least 1")
+    return store.interval_minutes
+
+
+def mark_round(store: str, interval_minutes: int) -> None:
+    """The mark says the interval of its store, so the healthcheck waits as long as it should."""
     ROUND_MARKS.mkdir(parents=True, exist_ok=True)
-    (ROUND_MARKS / store).touch()
+    (ROUND_MARKS / store).write_text(str(interval_minutes))
 
 
-def reset_round_marks(marks: Path, stores: Sequence[StoreScraper]) -> None:
+def reset_round_marks(marks: Path, stores: Sequence[StoreScraper], general_minutes: int) -> None:
     """A fresh start: a mark of a store that was taken off would turn the worker unhealthy, and
     each store has its whole limit before the healthcheck complains."""
     shutil.rmtree(marks, ignore_errors=True)
     marks.mkdir(parents=True)
     for store in stores:
-        (marks / store.name).touch()
+        (marks / store.name).write_text(str(interval_of(store, general_minutes)))
 
 
 def rest_seconds(interval_minutes: int, elapsed: float) -> float:
@@ -426,7 +436,7 @@ async def scrape_forever(
             # products counts as having done its round.
             for store in stores:
                 if read.get(store.name):
-                    mark_round(store.name)
+                    mark_round(store.name, interval_minutes)
         except TimeoutError:
             logger.error(
                 "scraping round exceeded its limit of %.0f s and was cancelled", round_limit_seconds
@@ -439,12 +449,19 @@ async def scrape_forever(
 async def scrape_stores(
     notifier: Notifier, interval_minutes: int, allowed: Sequence[int], round_limit_seconds: float
 ) -> None:
-    """A loop for each store, with its own rounds, limit and pauses: a store that hangs or fails
-    costs its own round, and a new store in STORES needs no change here."""
+    """A loop for each store, with its own rounds, limit, interval and pauses: a store that hangs
+    or fails costs its own round, and a new store in STORES needs no change here."""
     drops = DropBudget(DROPS_PER_HOUR, DROPS_WINDOW_SECONDS)
     await asyncio.gather(
         *(
-            scrape_forever(notifier, interval_minutes, allowed, round_limit_seconds, [store], drops)
+            scrape_forever(
+                notifier,
+                interval_of(store, interval_minutes),
+                allowed,
+                round_limit_seconds,
+                [store],
+                drops,
+            )
             for store in STORES
         )
     )
@@ -542,7 +559,7 @@ def warn_if_nobody_is_allowed(allowed: Sequence[int]) -> None:
 async def main() -> None:
     settings = get_settings()
     configure_logging(settings.log_level)
-    reset_round_marks(ROUND_MARKS, STORES)
+    reset_round_marks(ROUND_MARKS, STORES, settings.scrape_interval_minutes)
     limit = settings.scrape_round_limit_minutes * 60
     if not STORES:
         logger.warning("no store in src/scraping/stores: the rounds find nothing")

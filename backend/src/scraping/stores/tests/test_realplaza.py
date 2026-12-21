@@ -102,3 +102,11 @@ async def test_a_reread_finds_the_asked_promotions_and_calls_the_others_gone() -
     assert [p.sku for p in rereads[0].found] == ["10518"]
     assert sorted(rereads[0].gone) == ["1", "777"]
     assert rereads[0].store == "realplaza"
+
+
+def test_a_mall_store_has_its_own_interval_only_when_it_was_given_one() -> None:
+    assert RealPlazaScraper("https://www.realplaza.com", ()).interval_minutes is None
+    assert (
+        RealPlazaScraper("https://www.realplaza.com", (), interval_minutes=360).interval_minutes
+        == 360
+    )

@@ -661,3 +661,8 @@ async def test_a_failing_request_says_nothing_about_its_skus() -> None:
     results = await reread_all({}, ["fail1"])
 
     assert results == []
+
+
+def test_a_store_has_its_own_interval_only_when_it_was_given_one() -> None:
+    assert VtexScraper("a", BASE_URL).interval_minutes is None
+    assert VtexScraper("a", BASE_URL, interval_minutes=360).interval_minutes == 360
