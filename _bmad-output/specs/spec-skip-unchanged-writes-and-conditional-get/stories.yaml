@@ -1,0 +1,22 @@
+- id: "1"
+  title: Skip writes of unchanged products
+  description: >-
+    Stop rewriting products that did not change, as CAP-1 says, while keeping
+    updated_at fresh enough for the 7-day freshness window.
+  spec_checkpoint: true
+  done_checkpoint: true
+  invoke_dev_with: >-
+    Change only SyncProductsHandler and its tests. No schema change, no
+    migration. Failing tests first (ub-mode). Compare field by field before
+    assigning; set updated_at only when something changed or the row is
+    TOUCH_AFTER old.
+- id: "2"
+  title: Conditional GET in the VTEX scraper
+  description: >-
+    Add opt-in If-None-Match handling per store, as CAP-2 says, behind a live
+    spike that decides which stores may enable it.
+  spec_checkpoint: true
+  invoke_dev_with: >-
+    Default off. Do not enable any store in STORES until the spike's result is
+    recorded in the story. Story 1 should be done first: a 304 page still
+    reaches the handler, which then writes nothing.
