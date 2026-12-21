@@ -175,6 +175,10 @@ class RecordingNotifier(Notifier):
         return self._last_id
 
 
+def budget() -> worker.DropBudget:
+    return worker.DropBudget(worker.DROPS_PER_HOUR, worker.DROPS_WINDOW_SECONDS)
+
+
 async def one_batch(_stores: object, _http: object) -> AsyncIterator[list[ScrapedProduct]]:
     yield [SCRAPED]
 
@@ -246,7 +250,7 @@ async def test_a_topic_of_an_allowed_chat_gets_its_offers(monkeypatch: pytest.Mo
     round_with(monkeypatch)
     notifier = RecordingNotifier()
 
-    await worker.scrape_round(notifier, (CHAT,), worker.STORES)
+    await worker.scrape_round(notifier, (CHAT,), worker.STORES, budget())
 
     assert notifier.topic_texts == [(CHAT, THREAD, offer_text(CONTRACT))]
 
@@ -257,7 +261,7 @@ async def test_with_no_allow_list_every_topic_gets_its_offers(
     round_with(monkeypatch)
     notifier = RecordingNotifier()
 
-    await worker.scrape_round(notifier, (), worker.STORES)
+    await worker.scrape_round(notifier, (), worker.STORES, budget())
 
     assert notifier.topic_texts == [(CHAT, THREAD, offer_text(CONTRACT))]
 
@@ -266,7 +270,7 @@ async def test_a_chat_off_the_allow_list_gets_nothing(monkeypatch: pytest.Monkey
     round_with(monkeypatch)
     notifier = RecordingNotifier()
 
-    await worker.scrape_round(notifier, (CHAT + 1,), worker.STORES)
+    await worker.scrape_round(notifier, (CHAT + 1,), worker.STORES, budget())
 
     assert notifier.topic_texts == []
 
@@ -275,7 +279,7 @@ async def test_delivered_offers_are_recorded(monkeypatch: pytest.MonkeyPatch) ->
     marked: list[MarkOffersPublishedCommand] = []
     round_with(monkeypatch, marked=marked)
 
-    await worker.scrape_round(RecordingNotifier(), (CHAT,), worker.STORES)
+    await worker.scrape_round(RecordingNotifier(), (CHAT,), worker.STORES, budget())
 
     [command] = marked
     assert command.topic_id == OFFERS.topic_id
@@ -291,7 +295,7 @@ async def test_refused_offers_are_not_recorded(monkeypatch: pytest.MonkeyPatch) 
     marked: list[MarkOffersPublishedCommand] = []
     round_with(monkeypatch, marked=marked)
 
-    await worker.scrape_round(RecordingNotifier(delivers=False), (CHAT,), worker.STORES)
+    await worker.scrape_round(RecordingNotifier(delivers=False), (CHAT,), worker.STORES, budget())
 
     assert marked == []
 
@@ -302,7 +306,7 @@ async def test_a_chat_off_the_allow_list_gets_nothing_recorded(
     marked: list[MarkOffersPublishedCommand] = []
     round_with(monkeypatch, marked=marked)
 
-    await worker.scrape_round(RecordingNotifier(), (CHAT + 1,), worker.STORES)
+    await worker.scrape_round(RecordingNotifier(), (CHAT + 1,), worker.STORES, budget())
 
     assert marked == []
 
@@ -517,7 +521,7 @@ async def test_the_price_drops_are_told_even_when_the_topic_step_fails(
     notifier = RecordingNotifier()
     notifier.chats = [42]
 
-    await worker.scrape_round(notifier, (), worker.STORES)
+    await worker.scrape_round(notifier, (), worker.STORES, budget())
 
     # The price change is already saved and is not detected again: its message must not be lost.
     assert notifier.topic_texts == [(42, None, offer_text(CONTRACT, Decimal(20)))]
@@ -551,7 +555,7 @@ async def test_an_offer_whose_price_went_back_up_is_edited_as_ended(
     round_with(monkeypatch, changes=[rise(10, 40)], ended=[message], asked=asked)
     notifier = RecordingNotifier()
 
-    await worker.scrape_round(notifier, (CHAT,), worker.STORES)
+    await worker.scrape_round(notifier, (CHAT,), worker.STORES, budget())
 
     # The rise ends its offers at once, and the sweep at the end of the round looks at them all.
     assert asked == [EndOffersCommand(keys=[("plazavea", "1")]), EndOffersCommand()]
@@ -562,7 +566,7 @@ async def test_a_price_drop_asks_to_end_nothing(monkeypatch: pytest.MonkeyPatch)
     asked: list[EndOffersCommand] = []
     round_with(monkeypatch, asked=asked)
 
-    await worker.scrape_round(RecordingNotifier(), (CHAT,), worker.STORES)
+    await worker.scrape_round(RecordingNotifier(), (CHAT,), worker.STORES, budget())
 
     assert asked == [EndOffersCommand()]  # only the sweep of the end of the round
 
@@ -574,7 +578,7 @@ async def test_a_chat_off_the_allow_list_has_no_message_edited(
     round_with(monkeypatch, changes=[rise(10, 40)], ended=[message])
     notifier = RecordingNotifier()
 
-    await worker.scrape_round(notifier, (CHAT + 1,), worker.STORES)
+    await worker.scrape_round(notifier, (CHAT + 1,), worker.STORES, budget())
 
     assert notifier.edits == []
 
@@ -657,7 +661,7 @@ async def test_each_price_drop_goes_as_its_own_message_to_each_subscriber(
     notifier = RecordingNotifier()
     notifier.chats = [42, 43]
 
-    await worker.scrape_round(notifier, (), worker.STORES)
+    await worker.scrape_round(notifier, (), worker.STORES, budget())
 
     assert sorted(told_to_subscribers(notifier)) == sorted(
         (chat, None, offer_text(c.product, c.old_price)) for chat in (42, 43) for c in drops_of(2)
@@ -671,7 +675,7 @@ async def test_only_the_biggest_drops_of_a_batch_are_told_and_the_rest_counted(
     notifier = RecordingNotifier()
     notifier.chats = [42]
 
-    await worker.scrape_round(notifier, (), worker.STORES)
+    await worker.scrape_round(notifier, (), worker.STORES, budget())
 
     texts = [t for _, _, t in told_to_subscribers(notifier)]
     assert len(texts) == worker.DROPS_SHOWN + 1
@@ -683,7 +687,7 @@ async def test_a_round_tells_a_limited_number_of_drops_and_counts_the_rest_once(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # After a long pause every batch has drops: a chat gets the first ones, then one line.
-    monkeypatch.setattr(worker, "DROPS_PER_ROUND", 12)
+    monkeypatch.setattr(worker, "DROPS_PER_HOUR", 12)
     round_with(monkeypatch, changes=drops_of(10))
 
     async def three_batches(_stores: object, _http: object) -> AsyncIterator[list[ScrapedProduct]]:
@@ -694,7 +698,7 @@ async def test_a_round_tells_a_limited_number_of_drops_and_counts_the_rest_once(
     notifier = RecordingNotifier()
     notifier.chats = [42]
 
-    await worker.scrape_round(notifier, (), worker.STORES)
+    await worker.scrape_round(notifier, (), worker.STORES, budget())
 
     texts = [t for _, _, t in told_to_subscribers(notifier)]
     assert len(texts) == 12 + 1
@@ -709,7 +713,7 @@ async def test_a_chat_that_cannot_be_reached_gets_one_try_and_not_the_rest_of_th
     notifier = RecordingNotifier(delivers=False)
     notifier.chats = [42]
 
-    await worker.scrape_round(notifier, (), worker.STORES)
+    await worker.scrape_round(notifier, (), worker.STORES, budget())
 
     assert len(told_to_subscribers(notifier)) == 1
 
@@ -719,7 +723,7 @@ async def test_a_rise_is_not_told_as_a_drop(monkeypatch: pytest.MonkeyPatch) -> 
     notifier = RecordingNotifier()
     notifier.chats = [42]
 
-    await worker.scrape_round(notifier, (), worker.STORES)
+    await worker.scrape_round(notifier, (), worker.STORES, budget())
 
     assert told_to_subscribers(notifier) == []
 
@@ -735,7 +739,7 @@ async def test_open_offers_the_walk_did_not_read_are_read_again_at_the_end_of_th
         reread_asked=skus_asked,
     )
 
-    await worker.scrape_round(RecordingNotifier(), (CHAT,), worker.STORES)
+    await worker.scrape_round(RecordingNotifier(), (CHAT,), worker.STORES, budget())
 
     assert skus_asked == [{"plazavea": ["9"], "oechsle": ["5"]}]
 
@@ -746,7 +750,7 @@ async def test_no_open_offer_left_to_read_asks_for_nothing(
     skus_asked: list[dict[str, list[str]]] = []
     round_with(monkeypatch, open_offers={"plazavea": ["1"]}, reread_asked=skus_asked)
 
-    await worker.scrape_round(RecordingNotifier(), (CHAT,), worker.STORES)
+    await worker.scrape_round(RecordingNotifier(), (CHAT,), worker.STORES, budget())
 
     assert skus_asked == []
 
@@ -772,7 +776,7 @@ async def test_an_offer_whose_product_went_back_up_on_the_reread_is_ended(
     )
     notifier = RecordingNotifier()
 
-    await worker.scrape_round(notifier, (CHAT,), worker.STORES)
+    await worker.scrape_round(notifier, (CHAT,), worker.STORES, budget())
 
     # One ending for the walk's batch and one for the re-read batch, each with its own rise, then
     # the sweep of the end of the round.
@@ -872,7 +876,7 @@ async def test_a_batch_that_fails_costs_that_batch_and_not_the_round(
     monkeypatch.setattr(worker, "scrape_all", two_batches)
     notifier = RecordingNotifier()
 
-    await worker.scrape_round(notifier, (CHAT,), worker.STORES)
+    await worker.scrape_round(notifier, (CHAT,), worker.STORES, budget())
 
     assert syncing.calls == 3  # the failed batch, the next one and the re-read
     assert len(notifier.topic_texts) == 2  # the second batch and the re-read published
@@ -891,7 +895,10 @@ async def test_a_round_that_hangs_is_cancelled_after_its_limit_and_the_next_one_
     rounds: list[object] = []
 
     async def hanging(
-        _notifier: Notifier, _allowed: Sequence[int], _stores: Sequence[StoreScraper]
+        _notifier: Notifier,
+        _allowed: Sequence[int],
+        _stores: Sequence[StoreScraper],
+        _drops: worker.DropBudget,
     ) -> None:
         rounds.append(object())
         await asyncio.Event().wait()
@@ -899,7 +906,7 @@ async def test_a_round_that_hangs_is_cancelled_after_its_limit_and_the_next_one_
     monkeypatch.setattr(worker, "scrape_round", hanging)
     monkeypatch.setattr(worker, "ROUND_DONE", tmp_path / "round")
     loop = asyncio.create_task(
-        worker.scrape_forever(RecordingNotifier(), 0, (), 0.01, worker.STORES)
+        worker.scrape_forever(RecordingNotifier(), 0, (), 0.01, worker.STORES, budget())
     )
 
     await asyncio.wait_for(next_rounds(rounds, 2), timeout=2)
@@ -916,25 +923,35 @@ async def test_a_round_that_finishes_is_marked_and_one_that_fails_is_not(
     done = tmp_path / "round"
 
     async def failing(
-        _notifier: Notifier, _allowed: Sequence[int], _stores: Sequence[StoreScraper]
+        _notifier: Notifier,
+        _allowed: Sequence[int],
+        _stores: Sequence[StoreScraper],
+        _drops: worker.DropBudget,
     ) -> None:
         rounds.append(object())
         raise RuntimeError("database restarting")
 
     async def working(
-        _notifier: Notifier, _allowed: Sequence[int], _stores: Sequence[StoreScraper]
+        _notifier: Notifier,
+        _allowed: Sequence[int],
+        _stores: Sequence[StoreScraper],
+        _drops: worker.DropBudget,
     ) -> None:
         rounds.append(object())
 
     monkeypatch.setattr(worker, "ROUND_DONE", done)
     monkeypatch.setattr(worker, "scrape_round", failing)
-    loop = asyncio.create_task(worker.scrape_forever(RecordingNotifier(), 0, (), 5, worker.STORES))
+    loop = asyncio.create_task(
+        worker.scrape_forever(RecordingNotifier(), 0, (), 5, worker.STORES, budget())
+    )
     await asyncio.wait_for(next_rounds(rounds, 2), timeout=2)
     loop.cancel()
     assert not done.exists()
 
     monkeypatch.setattr(worker, "scrape_round", working)
-    loop = asyncio.create_task(worker.scrape_forever(RecordingNotifier(), 0, (), 5, worker.STORES))
+    loop = asyncio.create_task(
+        worker.scrape_forever(RecordingNotifier(), 0, (), 5, worker.STORES, budget())
+    )
     await asyncio.wait_for(next_rounds(rounds, 3), timeout=2)
     await asyncio.sleep(0.05)  # the round returns, then the loop marks it
     loop.cancel()
@@ -947,7 +964,7 @@ async def test_a_round_logs_one_line_for_each_store_and_one_for_itself(
     caplog.set_level("INFO")
     round_with(monkeypatch)
 
-    await worker.scrape_round(RecordingNotifier(), (CHAT,), worker.STORES)
+    await worker.scrape_round(RecordingNotifier(), (CHAT,), worker.STORES, budget())
 
     lines = [r.getMessage() for r in caplog.records if r.name == "worker"]
     assert "plazavea: 1 products, 1 price changes, 1 offers sent, 0 refused" in lines
@@ -978,7 +995,7 @@ async def test_an_offer_is_flagged_ended_only_once_its_message_was_edited(
     marked: list[MarkOffersEndedCommand] = []
     round_with(monkeypatch, ended=[ended_message(offer)], ended_marked=marked)
 
-    await worker.scrape_round(RecordingNotifier(), (CHAT,), worker.STORES)
+    await worker.scrape_round(RecordingNotifier(), (CHAT,), worker.STORES, budget())
 
     assert marked == [MarkOffersEndedCommand(ids=[offer])]
 
@@ -990,7 +1007,7 @@ async def test_an_offer_whose_edit_telegram_refused_stays_open(
     round_with(monkeypatch, ended=[ended_message(uuid4())], ended_marked=marked)
     notifier = RecordingNotifier(edits_work=False)
 
-    await worker.scrape_round(notifier, (CHAT,), worker.STORES)
+    await worker.scrape_round(notifier, (CHAT,), worker.STORES, budget())
 
     assert notifier.edits  # it was tried
     assert marked == []
@@ -1010,7 +1027,7 @@ async def test_the_round_counts_what_it_read_and_what_the_store_no_longer_has(
         misses=misses,
     )
 
-    await worker.scrape_round(RecordingNotifier(), (CHAT,), worker.STORES)
+    await worker.scrape_round(RecordingNotifier(), (CHAT,), worker.STORES, budget())
 
     assert misses == [RecordMissesCommand(seen={"plazavea": ["1", "9"]}, gone={"plazavea": ["7"]})]
 
@@ -1019,7 +1036,7 @@ async def test_a_round_with_no_open_offer_counts_nothing(monkeypatch: pytest.Mon
     misses: list[RecordMissesCommand] = []
     round_with(monkeypatch, misses=misses)
 
-    await worker.scrape_round(RecordingNotifier(), (CHAT,), worker.STORES)
+    await worker.scrape_round(RecordingNotifier(), (CHAT,), worker.STORES, budget())
 
     assert misses == []
 
@@ -1052,7 +1069,7 @@ async def test_a_round_reads_only_the_stores_it_is_given(monkeypatch: pytest.Mon
     monkeypatch.setattr(worker, "scrape_all", spy)
     plazavea = next(store for store in worker.STORES if store.name == "plazavea")
 
-    await worker.scrape_round(RecordingNotifier(), (CHAT,), [plazavea])
+    await worker.scrape_round(RecordingNotifier(), (CHAT,), [plazavea], budget())
 
     assert given == [["plazavea"]]
     assert reread_asked == [{"plazavea": ["7"]}]  # nothing of oechsle is asked or counted
@@ -1063,7 +1080,10 @@ async def test_each_store_has_its_own_loop(monkeypatch: pytest.MonkeyPatch, tmp_
     rounds: list[str] = []
 
     async def fake_round(
-        _notifier: Notifier, _allowed: Sequence[int], stores: Sequence[StoreScraper]
+        _notifier: Notifier,
+        _allowed: Sequence[int],
+        stores: Sequence[StoreScraper],
+        _drops: worker.DropBudget,
     ) -> None:
         assert len(stores) == 1
         rounds.append(stores[0].name)
@@ -1095,3 +1115,42 @@ def test_a_round_longer_than_the_interval_still_gets_a_rest() -> None:
 
 def test_a_zero_interval_never_rests() -> None:
     assert worker.rest_seconds(0, elapsed=5) == 0
+
+
+def test_the_drops_budget_is_renewed_when_its_window_ends() -> None:
+    now = [0.0]
+    drops = worker.DropBudget(5, 100, clock=lambda: now[0])
+
+    assert drops.take(8, at_most=8) == 5
+    assert drops.untold == 3
+    now[0] = 99
+    assert drops.take(8, at_most=8) == 0
+    now[0] = 100
+    assert drops.take(8, at_most=3) == 3  # a new window: the limit is back
+    assert drops.untold == 3 + 8 + 5
+
+
+def test_the_untold_drops_are_given_once() -> None:
+    drops = worker.DropBudget(0)
+    drops.take(4, at_most=8)
+
+    assert drops.take_untold() == 4
+    assert drops.take_untold() == 0
+
+
+async def test_the_stores_share_the_drops_they_may_tell_in_a_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(worker, "DROPS_PER_HOUR", 12)
+    round_with(monkeypatch, changes=drops_of(10))
+    notifier = RecordingNotifier()
+    notifier.chats = [42]
+    shared = budget()
+
+    await worker.scrape_round(notifier, (), worker.STORES, shared)
+    await worker.scrape_round(notifier, (), worker.STORES, shared)
+
+    texts = [t for _, _, t in told_to_subscribers(notifier)]
+    assert len([t for t in texts if "▼" in t]) == 12  # 8, then the 4 that were left
+    assert texts.count(more_drops_text(2)) == 1
+    assert texts.count(more_drops_text(6)) == 1

@@ -3,10 +3,11 @@ healthcheck reads, in one process. Like main.py for the app, it only wires thing
 
 import asyncio
 import logging
+import math
 import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import NamedTuple, Protocol
 
 from aiogram import Bot, Dispatcher
@@ -78,10 +79,11 @@ REPORT_INTERVAL_SECONDS = 3600
 # The drops of a batch each chat is told one by one; the rest are only counted, so one scraping
 # batch never fills a chat with offers.
 DROPS_SHOWN = 8
-# The most drops a chat is told in one round, over all its batches: after a pause of hours (a
-# laptop asleep) hundreds of prices have moved, and a chat would get a message for each. The rest
-# are counted in one line at the end of the round.
-DROPS_PER_ROUND = 40
+# The most drops a chat is told in a window of time, over all the batches of all the stores: after
+# a pause of hours (a laptop asleep) hundreds of prices have moved, and a chat would get a message
+# for each. The rest are counted in one line at the end of a store's round.
+DROPS_PER_HOUR = 40
+DROPS_WINDOW_SECONDS = 3600.0
 # A topic that refuses this many offers in a row (a deleted thread, a bot without permission) gets
 # no more of its batch. Not the first refusal: one offer with a text Telegram rejects would block
 # its whole topic, since it is always first by discount.
@@ -117,10 +119,35 @@ def configure_logging(level: str) -> None:
 
 @dataclass
 class DropBudget:
-    """The drops a round may still tell each chat, and how many it left untold."""
+    """The drops that may still be told to each chat in the current window, shared by the loops
+    of every store, and how many were left untold. The limit is back when a window ends."""
 
-    left: int
+    limit: int
+    window_seconds: float = math.inf
+    clock: Callable[[], float] = time.monotonic
+    left: int = field(init=False)
     untold: int = 0
+    _opened: float = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.left = self.limit
+        self._opened = self.clock()
+
+    def take(self, drops: int, at_most: int) -> int:
+        """How many of `drops` may be told now, no more than `at_most`; the rest are counted."""
+        now = self.clock()
+        if now - self._opened >= self.window_seconds:
+            self.left = self.limit
+            self._opened = now
+        shown = min(drops, at_most, self.left)
+        self.left -= shown
+        self.untold += drops - shown
+        return shown
+
+    def take_untold(self) -> int:
+        """The drops left untold since the last call, each counted once."""
+        untold, self.untold = self.untold, 0
+        return untold
 
 
 class BatchResult(NamedTuple):
@@ -180,12 +207,10 @@ async def tell_drops(
     notifier: Notifier, changes: Sequence[PriceChange], budget: DropBudget
 ) -> None:
     """Tells every subscriber the biggest price drops of a batch, each as its own message like
-    any offer, while the round's budget lasts. A chat that cannot be reached gets one try, not
+    any offer, while the window's budget lasts. A chat that cannot be reached gets one try, not
     the rest of the batch."""
     drops = biggest_drops(changes)
-    shown = drops[: min(DROPS_SHOWN, budget.left)]
-    budget.left -= len(shown)
-    budget.untold += len(drops) - len(shown)
+    shown = drops[: budget.take(len(drops), at_most=DROPS_SHOWN)]
     if not shown:
         return
     for chat_id in await notifier.subscribers():
@@ -195,11 +220,12 @@ async def tell_drops(
 
 
 async def tell_untold_drops(notifier: Notifier, budget: DropBudget) -> None:
-    """One line to each subscriber with the drops the round did not tell."""
-    if not budget.untold:
+    """One line to each subscriber with the drops nobody was told since the last line."""
+    untold = budget.take_untold()
+    if not untold:
         return
     for chat_id in await notifier.subscribers():
-        await notifier.notify_topic(chat_id, None, more_drops_text(budget.untold))
+        await notifier.notify_topic(chat_id, None, more_drops_text(untold))
 
 
 async def end_offers(notifier: Notifier, allowed: Sequence[int], command: EndOffersCommand) -> None:
@@ -256,7 +282,7 @@ async def process_batch(
 
 
 async def scrape_round(
-    notifier: Notifier, allowed: Sequence[int], stores: Sequence[StoreScraper]
+    notifier: Notifier, allowed: Sequence[int], stores: Sequence[StoreScraper], drops: DropBudget
 ) -> None:
     """One round over `stores`: in production the stores of a round are one, so a slow or failing
     store never holds back the others."""
@@ -264,7 +290,6 @@ async def scrape_round(
     failed: list[int] = []
     # By store: products, price changes, offers sent and offers refused.
     totals: dict[str, Counter[str]] = {}
-    drops = DropBudget(DROPS_PER_ROUND)
 
     async def guarded(products: list[ScrapedProduct]) -> None:
         """One batch that fails (a database blink, a bad product) costs that batch: the products
@@ -371,6 +396,7 @@ async def scrape_forever(
     allowed: Sequence[int],
     round_limit_seconds: float,
     stores: Sequence[StoreScraper],
+    drops: DropBudget,
 ) -> None:
     while True:
         started = time.monotonic()
@@ -378,7 +404,7 @@ async def scrape_forever(
         # One that hangs is cancelled at its limit, so a stuck request cannot stop the worker.
         try:
             async with asyncio.timeout(round_limit_seconds):
-                await scrape_round(notifier, allowed, stores)
+                await scrape_round(notifier, allowed, stores, drops)
             ROUND_DONE.touch()
         except TimeoutError:
             logger.error(
@@ -394,9 +420,10 @@ async def scrape_stores(
 ) -> None:
     """A loop for each store, with its own rounds, limit and pauses: a store that hangs or fails
     costs its own round, and a new store in STORES needs no change here."""
+    drops = DropBudget(DROPS_PER_HOUR, DROPS_WINDOW_SECONDS)
     await asyncio.gather(
         *(
-            scrape_forever(notifier, interval_minutes, allowed, round_limit_seconds, [store])
+            scrape_forever(notifier, interval_minutes, allowed, round_limit_seconds, [store], drops)
             for store in STORES
         )
     )
