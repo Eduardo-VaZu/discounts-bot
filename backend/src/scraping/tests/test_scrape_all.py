@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator, Sequence
 from decimal import Decimal
 
@@ -116,3 +117,59 @@ async def test_a_store_with_no_skus_is_not_asked() -> None:
 
     assert batches == []
     assert asked == []
+
+
+class WaitsForTheOther(StoreScraper):
+    """Gives its batch only after the other store has given its own."""
+
+    def __init__(self, name: str, wait_for: asyncio.Event | None, done: asyncio.Event) -> None:
+        self._name = name
+        self._wait_for = wait_for
+        self._done = done
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    async def scrape(self, http: AsyncClient) -> AsyncIterator[list[ScrapedProduct]]:
+        if self._wait_for is not None:
+            await self._wait_for.wait()
+        self._done.set()
+        yield [tv("1", self.name)]
+
+    async def scrape_products(
+        self, http: AsyncClient, skus: Sequence[str]
+    ) -> AsyncIterator[Reread]:
+        if self._wait_for is not None:
+            await self._wait_for.wait()
+        self._done.set()
+        yield Reread(self.name, [tv(skus[0], self.name)], [])
+
+
+async def test_stores_are_read_at_the_same_time() -> None:
+    slow_done, fast_done = asyncio.Event(), asyncio.Event()
+    stores = [
+        WaitsForTheOther("slow", fast_done, slow_done),
+        WaitsForTheOther("fast", None, fast_done),
+    ]
+
+    async def read() -> list[str]:
+        async with AsyncClient() as http:
+            return [b[0].store async for b in scrape_all(stores, http)]
+
+    assert await asyncio.wait_for(read(), timeout=1) == ["fast", "slow"]
+
+
+async def test_stores_are_reread_at_the_same_time() -> None:
+    slow_done, fast_done = asyncio.Event(), asyncio.Event()
+    stores = [
+        WaitsForTheOther("slow", fast_done, slow_done),
+        WaitsForTheOther("fast", None, fast_done),
+    ]
+
+    async def read() -> list[str]:
+        async with AsyncClient() as http:
+            skus = {"slow": ["1"], "fast": ["1"]}
+            return [r.store async for r in scrape_products_all(stores, http, skus)]
+
+    assert await asyncio.wait_for(read(), timeout=1) == ["fast", "slow"]

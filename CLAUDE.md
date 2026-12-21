@@ -56,7 +56,7 @@ tests → the structure skill's review checklist → report in two or three line
 - **A scraping worker with a Telegram bot (httpx, Playwright, aiogram), with uv:** pyright runs in strict mode with `# type: ignore` disabled: validate untyped data with Pydantic instead of casting; never add `# noqa` or `# pyright: ignore`.
 - **A scraping worker with a Telegram bot (httpx, Playwright, aiogram), with uv:** Every model is re-exported from `backend/src/persistency/models/__init__.py`, or Alembic does not see it and generates an empty migration.
 - **A scraping worker with a Telegram bot (httpx, Playwright, aiogram), with uv:** A store is a `StoreScraper` in `backend/src/scraping/stores/`, listed in `STORES`: it returns `ScrapedProduct`s and never touches the database, the bot or another store.
-- **A scraping worker with a Telegram bot (httpx, Playwright, aiogram), with uv:** Scrape politely: one store at a time, the shared HTTP client, the browser service only when plain HTTP cannot read the store.
+- **A scraping worker with a Telegram bot (httpx, Playwright, aiogram), with uv:** Scrape politely: stores are read at the same time, but one request at a time to each store and with its pause, the shared HTTP client, the browser service only when plain HTTP cannot read the store.
 
 ## Environment
 
