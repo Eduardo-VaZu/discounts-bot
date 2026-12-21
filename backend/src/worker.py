@@ -10,7 +10,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import NamedTuple, Protocol
+from typing import Protocol
 
 from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramAPIError
@@ -152,10 +152,25 @@ class DropBudget:
         return untold
 
 
-class BatchResult(NamedTuple):
-    price_changes: int
-    sent: int
-    refused: int
+@dataclass
+class PublishBatch:
+    """A saved batch waiting for its messages. `store` holds the counters of its store in the
+    round and `failed` the batches of that round that failed: both are the round's, shared."""
+
+    products: list[ScrapedProduct]
+    changes: list[PriceChange]
+    store: Counter[str]
+    failed: list[int]
+
+
+@dataclass
+class FinishRound:
+    """What a round has left to say once its batches went out, in the order of the queue."""
+
+    stores: Sequence[StoreScraper]
+    started: float
+    totals: dict[str, Counter[str]]
+    failed: list[int]
 
 
 async def heartbeat() -> None:
@@ -248,16 +263,22 @@ async def end_offers(notifier: Notifier, allowed: Sequence[int], command: EndOff
                 )
 
 
-async def process_batch(
+async def save_batch(products: Sequence[ScrapedProduct]) -> list[PriceChange]:
+    """What a round does with each batch it reads, a walked one or a re-read one: it is saved, and
+    the price changes are what its messages are made of."""
+    async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+        return await sync_products_handler(session).handle(SyncProductsCommand(products))
+
+
+async def publish_batch(
     notifier: Notifier,
     allowed: Sequence[int],
     products: Sequence[ScrapedProduct],
+    changes: Sequence[PriceChange],
     drops: DropBudget,
-) -> BatchResult:
-    """What a round does with each batch it reads, a walked one or a re-read one: it is saved,
-    its price drops and its offers go out, and a price that went back up ends offers."""
-    async with AsyncSession(get_engine(), expire_on_commit=False) as session:
-        changes = await sync_products_handler(session).handle(SyncProductsCommand(products))
+) -> tuple[int, int]:
+    """The messages of a saved batch: its price drops and its offers go out, and a price that went
+    back up ends offers. Gives how many offers were sent and refused."""
     # It goes before the topics: the price change is saved and never detected again.
     await tell_drops(notifier, changes, drops)
     async with PUBLISHING:
@@ -280,40 +301,103 @@ async def process_batch(
     rises = [(c.product.store, c.sku) for c in changes if c.product.price > c.old_price]
     if rises:
         await end_offers(notifier, allowed, EndOffersCommand(keys=rises))
-    return BatchResult(len(changes), sent, refused)
+    return sent, refused
 
 
-async def scrape_round(
-    notifier: Notifier, allowed: Sequence[int], stores: Sequence[StoreScraper], drops: DropBudget
-) -> dict[str, int]:
+class Publisher:
+    """Sends what the rounds saved, one batch at a time and at the pace of Telegram, while the
+    loops of the stores go on reading: a round ends when its batches are saved, not when its
+    messages are delivered. The offers are chosen when their batch's turn comes, so a batch of an
+    earlier round never makes a later one repeat an offer. What is queued is lost in a restart;
+    the next round reads those products again and selects the offers not yet delivered."""
+
+    def __init__(self, notifier: Notifier, allowed: Sequence[int], drops: DropBudget) -> None:
+        self._notifier = notifier
+        self._allowed = allowed
+        self._drops = drops
+        self._jobs: asyncio.Queue[PublishBatch | FinishRound] = asyncio.Queue()
+
+    def submit(self, job: PublishBatch | FinishRound) -> None:
+        self._jobs.put_nowait(job)
+
+    async def drain(self) -> None:
+        await self._jobs.join()
+
+    async def run(self) -> None:
+        while True:
+            job = await self._jobs.get()
+            try:
+                if isinstance(job, PublishBatch):
+                    await self._publish(job)
+                else:
+                    await self._finish(job)
+            except Exception:
+                logger.exception("publishing failed, going on")
+            finally:
+                self._jobs.task_done()
+
+    async def _publish(self, job: PublishBatch) -> None:
+        """One batch that fails (Telegram down, a bad offer) costs that batch's messages: the next
+        round selects the offers not yet delivered again, and the rest goes on."""
+        try:
+            sent, refused = await publish_batch(
+                self._notifier, self._allowed, job.products, job.changes, self._drops
+            )
+        except Exception:
+            job.failed.append(len(job.products))
+            logger.exception("a batch of %d products failed, going on", len(job.products))
+            return
+        job.store["sent"] += sent
+        job.store["refused"] += refused
+
+    async def _finish(self, job: FinishRound) -> None:
+        # Every live offer is checked once more, which also retries an edit that failed.
+        await end_offers(self._notifier, self._allowed, EndOffersCommand())
+        await tell_untold_drops(self._notifier, self._drops)
+        for name, store in job.totals.items():
+            logger.info("%s: %s", name, describe(store))
+        everything = sum(job.totals.values(), Counter[str]())
+        logger.info(
+            "round done in %.0f s (%s): %s",
+            time.monotonic() - job.started,
+            ", ".join(store.name for store in job.stores),
+            describe(everything),
+        )
+        if job.failed:
+            logger.warning(
+                "round ended with %d batch failed (%d products)", len(job.failed), sum(job.failed)
+            )
+
+
+async def scrape_round(stores: Sequence[StoreScraper], publisher: Publisher) -> dict[str, int]:
     """One round over `stores`: in production the stores of a round are one, so a slow or failing
-    store never holds back the others. Gives the products it read from each store."""
+    store never holds back the others. It reads and saves; the messages are the publisher's.
+    Gives the products it read from each store."""
     started = time.monotonic()
     failed: list[int] = []
     # By store: products, price changes, offers sent and offers refused.
     totals: dict[str, Counter[str]] = {}
 
-    async def guarded(products: list[ScrapedProduct]) -> None:
+    async def saved(products: list[ScrapedProduct]) -> None:
         """One batch that fails (a database blink, a bad product) costs that batch: the products
         the next round reads again are saved then, and the rest of this round goes on."""
         try:
-            result = await process_batch(notifier, allowed, products, drops)
+            changes = await save_batch(products)
         except Exception:
             failed.append(len(products))
             logger.exception("a batch of %d products failed, going on", len(products))
             return
         store = totals.setdefault(products[0].store, Counter())
         store["products"] += len(products)
-        store["changes"] += result.price_changes
-        store["sent"] += result.sent
-        store["refused"] += result.refused
+        store["changes"] += len(changes)
+        publisher.submit(PublishBatch(products, changes, store, failed))
 
     async with new_http_client() as http:
         read: set[tuple[str, str]] = set()
         # Each batch is saved as it comes: the bot sees a department as soon as it is read.
         async for products in scrape_all(stores, http):
             read.update((p.store, p.sku) for p in products)
-            await guarded(products)
+            await saved(products)
         # A store that reads only the top of each department never meets again a product that
         # left it, so the open offers the walk did not read are asked for one by one.
         async with AsyncSession(get_engine(), expire_on_commit=False) as session:
@@ -335,26 +419,21 @@ async def scrape_round(
             async for reread in scrape_products_all(stores, http, unread):
                 if reread.found:
                     seen.setdefault(reread.store, []).extend(p.sku for p in reread.found)
-                    await guarded(reread.found)
+                    await saved(reread.found)
                 gone.setdefault(reread.store, []).extend(reread.gone)
     # A product read again starts its count over; one the store stopped selling adds a miss.
-    # Then every live offer is checked once more, which also retries an edit that failed.
     if seen or gone:
         async with AsyncSession(get_engine(), expire_on_commit=False) as session:
             await record_misses_handler(session).handle(RecordMissesCommand(seen=seen, gone=gone))
-    await end_offers(notifier, allowed, EndOffersCommand())
-    await tell_untold_drops(notifier, drops)
-    for name, store in totals.items():
-        logger.info("%s: %s", name, describe(store))
     everything = sum(totals.values(), Counter[str]())
     logger.info(
-        "round done in %.0f s (%s): %s",
+        "round saved in %.0f s (%s): %d products, %d price changes",
         time.monotonic() - started,
         ", ".join(store.name for store in stores),
-        describe(everything),
+        everything["products"],
+        everything["changes"],
     )
-    if failed:
-        logger.warning("round ended with %d batch failed (%d products)", len(failed), sum(failed))
+    publisher.submit(FinishRound(stores, started, totals, failed))
     return {store.name: totals.get(store.name, Counter())["products"] for store in stores}
 
 
@@ -418,12 +497,10 @@ def rest_seconds(interval_minutes: int, elapsed: float) -> float:
 
 
 async def scrape_forever(
-    notifier: Notifier,
     interval_minutes: int,
-    allowed: Sequence[int],
     round_limit_seconds: float,
     stores: Sequence[StoreScraper],
-    drops: DropBudget,
+    publisher: Publisher,
 ) -> None:
     while True:
         started = time.monotonic()
@@ -431,7 +508,7 @@ async def scrape_forever(
         # One that hangs is cancelled at its limit, so a stuck request cannot stop the worker.
         try:
             async with asyncio.timeout(round_limit_seconds):
-                read = await scrape_round(notifier, allowed, stores, drops)
+                read = await scrape_round(stores, publisher)
             # A store that failed is logged and skipped by the round, so only a store that gave
             # products counts as having done its round.
             for store in stores:
@@ -451,19 +528,15 @@ async def scrape_stores(
 ) -> None:
     """A loop for each store, with its own rounds, limit, interval and pauses: a store that hangs
     or fails costs its own round, and a new store in STORES needs no change here."""
-    drops = DropBudget(DROPS_PER_HOUR, DROPS_WINDOW_SECONDS)
+    publisher = Publisher(notifier, allowed, DropBudget(DROPS_PER_HOUR, DROPS_WINDOW_SECONDS))
     await asyncio.gather(
+        publisher.run(),
         *(
             scrape_forever(
-                notifier,
-                interval_of(store, interval_minutes),
-                allowed,
-                round_limit_seconds,
-                [store],
-                drops,
+                interval_of(store, interval_minutes), round_limit_seconds, [store], publisher
             )
             for store in STORES
-        )
+        ),
     )
 
 

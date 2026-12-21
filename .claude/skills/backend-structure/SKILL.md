@@ -356,7 +356,8 @@ JSON.
 
 - `src/worker.py`: the bootstrap and the only process. It runs one loop per store
   (a round, then `SCRAPE_INTERVAL_MINUTES` of rest, each round with its own
-  `SCRAPE_ROUND_LIMIT_MINUTES`), the Telegram bot (polling, so no public URL is needed) and the
+  `SCRAPE_ROUND_LIMIT_MINUTES`; a round reads and saves, and a `Publisher` sends the messages of
+  every store from a queue, at Telegram's pace), the Telegram bot (polling, so no public URL is needed) and the
   heartbeat its healthcheck reads. It is the composition root of the worker: it picks the
   notifier and gives the bot its handlers.
 

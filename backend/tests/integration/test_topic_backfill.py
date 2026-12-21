@@ -240,11 +240,12 @@ async def test_a_round_and_a_topic_fill_at_once_do_not_repeat_offers_or_pass_the
     ]
     notifier = YieldingNotifier()
 
+    async def saved_and_published() -> None:
+        changes = await worker.save_batch(scraped)
+        await worker.publish_batch(notifier, (), scraped, changes, worker.DropBudget(8))
+
     # /tema creates a topic while a round is publishing its batch: both look at the same hour.
-    await asyncio.gather(
-        worker.process_batch(notifier, (), scraped, worker.DropBudget(8)),
-        worker.fill_topic(notifier, (), CHAT, THREAD),
-    )
+    await asyncio.gather(saved_and_published(), worker.fill_topic(notifier, (), CHAT, THREAD))
 
     assert len(notifier.sent) == 3
     assert len(set(notifier.sent)) == 3
