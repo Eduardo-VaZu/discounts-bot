@@ -1,12 +1,12 @@
 """The products use cases against <DB_NAME>_test: what a scraping round saves and /buscar reads."""
 
 from collections.abc import AsyncIterator
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 import pytest
 from sqlalchemy import event
-from sqlmodel import col, delete, update
+from sqlmodel import col, delete, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.config import get_engine
@@ -55,20 +55,33 @@ async def session() -> AsyncIterator[AsyncSession]:
         yield s
 
 
-async def statements_of_a_sync(session: AsyncSession, products: list[ScrapedProduct]) -> int:
-    count = 0
+async def statements_of(session: AsyncSession, products: list[ScrapedProduct]) -> list[str]:
+    seen: list[str] = []
 
-    def count_statement(*_args: object) -> None:
-        nonlocal count
-        count += 1
+    def record(_connection: object, _cursor: object, statement: str, *_rest: object) -> None:
+        seen.append(statement)
 
     engine = get_engine().sync_engine
-    event.listen(engine, "before_cursor_execute", count_statement)
+    event.listen(engine, "before_cursor_execute", record)
     try:
         await sync_products_handler(session).handle(SyncProductsCommand(products))
     finally:
-        event.remove(engine, "before_cursor_execute", count_statement)
-    return count
+        event.remove(engine, "before_cursor_execute", record)
+    return seen
+
+
+async def statements_of_a_sync(session: AsyncSession, products: list[ScrapedProduct]) -> int:
+    return len(await statements_of(session, products))
+
+
+def writes(statements: list[str]) -> list[str]:
+    return [s for s in statements if s.lstrip().upper().startswith(("INSERT", "UPDATE"))]
+
+
+async def updated_at_of(session: AsyncSession, sku: str) -> datetime:
+    """What the database holds, read as a column so the session's saved objects do not answer."""
+    statement = select(col(Product.updated_at)).where(col(Product.sku) == sku)
+    return (await session.exec(statement)).one()
 
 
 def products_named(prefix: str, how_many: int, price: str) -> list[ScrapedProduct]:
@@ -271,13 +284,17 @@ async def test_a_price_below_every_price_seen_is_a_record_low(session: AsyncSess
     assert new_low.product.record_low
 
 
-async def age(session: AsyncSession, name: str, days: int) -> None:
-    """Makes a saved product look like it was last read `days` ago."""
+async def age_by(session: AsyncSession, name: str, how_long: timedelta) -> None:
+    """Makes a saved product look like it was last read `how_long` ago."""
     await session.exec(
         update(Product)
         .where(col(Product.name) == name)
-        .values(updated_at=col(Product.updated_at) - timedelta(days=days))
+        .values(updated_at=col(Product.updated_at) - how_long)
     )
+
+
+async def age(session: AsyncSession, name: str, days: int) -> None:
+    await age_by(session, name, timedelta(days=days))
 
 
 async def sync_one(session: AsyncSession, product: ScrapedProduct) -> None:
@@ -403,3 +420,96 @@ async def test_a_department_button_lists_its_own_department_and_no_other_with_it
 
     assert [p.name for p in found] == ["own"]
     assert counts["Hogar"] == len(found)  # the number on the button is the list it opens
+
+
+# A product read again with nothing changed is not written again, yet its updated_at is the mark
+# that keeps it in search for a week, so it is touched once a day.
+def named(count: int) -> list[ScrapedProduct]:
+    return products_named("p", count, "100")
+
+
+async def test_a_second_identical_sync_writes_nothing(session: AsyncSession) -> None:
+    await sync_products_handler(session).handle(SyncProductsCommand(named(60)))
+
+    assert writes(await statements_of(session, named(60))) == []
+
+
+async def test_a_second_identical_sync_keeps_updated_at(session: AsyncSession) -> None:
+    await sync_products_handler(session).handle(SyncProductsCommand(named(3)))
+    before = await updated_at_of(session, "p1")
+
+    await sync_products_handler(session).handle(SyncProductsCommand(named(3)))
+
+    assert await updated_at_of(session, "p1") == before
+
+
+async def test_only_the_changed_products_of_a_batch_move_updated_at(session: AsyncSession) -> None:
+    await sync_products_handler(session).handle(SyncProductsCommand(named(60)))
+    before = {sku: await updated_at_of(session, sku) for sku in ("p0", "p1")}
+    batch = named(60)
+    batch[0] = scraped("90", name="p0")
+
+    changes = await sync_products_handler(session).handle(SyncProductsCommand(batch))
+
+    assert [c.sku for c in changes] == ["p0"]
+    assert await updated_at_of(session, "p0") > before["p0"]
+    assert await updated_at_of(session, "p1") == before["p1"]
+
+
+async def test_an_unchanged_product_not_read_for_a_day_is_touched(session: AsyncSession) -> None:
+    await sync_one(session, scraped("100", name="Televisor"))
+    await age_by(session, "Televisor", timedelta(hours=25))
+    before = await updated_at_of(session, "Televisor")
+
+    await sync_one(session, scraped("100", name="Televisor"))
+
+    assert await updated_at_of(session, "Televisor") > before
+
+
+async def test_an_unchanged_product_read_within_a_day_is_not_touched(session: AsyncSession) -> None:
+    await sync_one(session, scraped("100", name="Televisor"))
+    await age_by(session, "Televisor", timedelta(hours=23))
+    before = await updated_at_of(session, "Televisor")
+
+    await sync_one(session, scraped("100", name="Televisor"))
+
+    assert await updated_at_of(session, "Televisor") == before
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [
+        ("name", "Televisor 55 pulgadas"),
+        ("url", "https://example.com/other"),
+        ("category", "Tecnologia/Pantallas"),
+        ("list_price", Decimal(150)),
+        ("image_url", "https://example.com/i.jpg"),
+        ("cart_url", "https://example.com/c"),
+    ],
+)
+async def test_a_change_in_any_field_is_saved_and_touches_updated_at(
+    session: AsyncSession, field: str, value: object
+) -> None:
+    first = scraped("100")
+    await sync_one(session, first)
+    before = await updated_at_of(session, first.sku)
+
+    await sync_one(session, first.model_copy(update={field: value}))
+
+    saved = (await session.exec(select(Product).where(col(Product.sku) == first.sku))).one()
+    assert getattr(saved, field) == value
+    assert await updated_at_of(session, first.sku) > before
+
+
+async def test_a_row_saved_before_the_lowest_price_column_is_filled_by_the_next_sync(
+    session: AsyncSession,
+) -> None:
+    await sync_one(session, scraped("100", name="Televisor"))
+    await session.exec(update(Product).values(lowest_price=None))
+    before = await updated_at_of(session, "Televisor")
+
+    await sync_one(session, scraped("100", name="Televisor"))
+
+    saved = (await session.exec(select(Product).where(col(Product.sku) == "Televisor"))).one()
+    assert saved.lowest_price == Decimal(100)
+    assert await updated_at_of(session, "Televisor") > before

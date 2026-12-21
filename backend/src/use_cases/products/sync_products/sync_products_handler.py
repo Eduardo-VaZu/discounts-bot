@@ -1,15 +1,42 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from itertools import batched
 
 from src.persistency.models import Product
 from src.persistency.transactions import Repositories, UnitOfWork
 from src.use_cases.products.product_mapper import to_product_contract
 from src.use_cases.products.sync_products.sync_products_command import SyncProductsCommand
-from src.use_cases.products.sync_products.sync_products_contract import PriceChange
+from src.use_cases.products.sync_products.sync_products_contract import PriceChange, ScrapedProduct
 from src.use_cases.shared import Handler
 
 # Skus per query: far under the driver's limit of bound parameters.
 LOOKUP_CHUNK = 1000
+# A product read again with nothing changed is not written: PostgreSQL would keep a dead row
+# version for each rewrite. But updated_at is also the "last read" mark that the searches check
+# against a week, so a product that never changes is still touched once a day.
+TOUCH_AFTER = timedelta(days=1)
+
+
+def is_unchanged(product: Product, scraped: ScrapedProduct, lowest_price: Decimal) -> bool:
+    return (
+        product.name,
+        product.url,
+        product.price,
+        product.category,
+        product.list_price,
+        product.image_url,
+        product.cart_url,
+        product.lowest_price,
+    ) == (
+        scraped.name,
+        scraped.url,
+        scraped.price,
+        scraped.category,
+        scraped.list_price,
+        scraped.image_url,
+        scraped.cart_url,
+        lowest_price,
+    )
 
 
 class SyncProductsHandler(Handler[SyncProductsCommand, list[PriceChange]]):
@@ -42,7 +69,13 @@ class SyncProductsHandler(Handler[SyncProductsCommand, list[PriceChange]]):
                 old_price = product.price
                 # A row from before the column knows only its last price.
                 lowest = old_price if product.lowest_price is None else product.lowest_price
-                product.lowest_price = min(lowest, scraped.price)
+                new_lowest = min(lowest, scraped.price)
+                if (
+                    is_unchanged(product, scraped, new_lowest)
+                    and now - product.updated_at < TOUCH_AFTER
+                ):
+                    continue
+                product.lowest_price = new_lowest
                 product.name, product.url, product.price = scraped.name, scraped.url, scraped.price
                 product.category, product.list_price = scraped.category, scraped.list_price
                 product.image_url, product.cart_url = scraped.image_url, scraped.cart_url
