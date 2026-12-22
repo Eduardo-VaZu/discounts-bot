@@ -31,6 +31,8 @@ MAX_RETRY_WAIT = 30.0
 # Departments (or re-read chunks) that fail one after another, each already retried: the store
 # is limiting or down, and going on only hits it harder.
 FAILURES_BEFORE_GIVING_UP = 3
+# Pages kept for conditional requests: a full walk would otherwise hold a whole catalog.
+MAX_CACHED_PAGES = 1000
 
 
 class StoreUnavailable(Exception):
@@ -81,18 +83,24 @@ class VtexScraper(StoreScraper):
         pause_seconds: float = 0.5,
         pages_per_department: int | None = None,
         interval_minutes: int | None = None,
+        conditional_get: bool = False,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         """`internal_departments`: the store's own plumbing departments, with thousands of
         subcategories and no product to buy. `pages_per_department`: None reads every product;
         a number reads only that many pages of each department, biggest discount first.
-        `interval_minutes`: how often to read this store, None for the general interval."""
+        `interval_minutes`: how often to read this store, None for the general interval.
+        `conditional_get`: ask again for a page with its ETag and reuse it on a 304. Only for a
+        store whose ETag was checked to change with its prices, or they would freeze."""
         self._name = name
         self._base_url = base_url
         self._internal_departments = internal_departments
         self._pause_seconds = pause_seconds
         self._pages_per_department = pages_per_department
         self._interval_minutes = interval_minutes
+        self._conditional_get = conditional_get
+        # (filter, start, order) -> (ETag, listings, total) of the last 200. Lost on restart.
+        self._cached_pages: dict[tuple[str, int, str | None], tuple[str, list[_Listing], int]] = {}
         self._sleep = sleep
 
     @property
@@ -244,10 +252,38 @@ class VtexScraper(StoreScraper):
         }
         if order is not None:
             params["O"] = order
-        response = await self._get(http, "/api/catalog_system/pub/products/search", params)
+        path = "/api/catalog_system/pub/products/search"
+        key = (filter_, start, order)
+        cached = self._cached_pages.get(key)
+        headers = {"If-None-Match": cached[0]} if cached else {}
+        response = await self._get(http, path, params, headers)
+        if response.status_code == 304:
+            if cached:
+                return cached[1], cached[2]
+            logger.warning("%s: 304 for %s, which is not cached, asking again", self.name, key)
+            response = await self._get(http, path, params)
+            response.raise_for_status()  # a second 304 fails the page
         # "0-49/312": a missing header leaves "" and int() refuses it, which fails this page.
         total = int(response.headers.get("resources", "").rsplit("/", 1)[-1])
-        return self._listings(response.content), total
+        listings = self._listings(response.content)
+        if self._conditional_get:
+            self._cache_page(key, response.headers.get("ETag"), listings, total)
+        return listings, total
+
+    def _cache_page(
+        self,
+        key: tuple[str, int, str | None],
+        etag: str | None,
+        listings: list[_Listing],
+        total: int,
+    ) -> None:
+        """A page without an ETag cannot be asked conditionally: what was cached for it goes."""
+        self._cached_pages.pop(key, None)  # re-added below, as the newest
+        if etag is None:
+            return
+        if len(self._cached_pages) >= MAX_CACHED_PAGES:
+            del self._cached_pages[next(iter(self._cached_pages))]
+        self._cached_pages[key] = (etag, listings, total)
 
     def _listings(self, content: bytes) -> list[_Listing]:
         """The listings of an answer. One that does not parse is skipped, not the page."""
@@ -262,22 +298,29 @@ class VtexScraper(StoreScraper):
         return listings
 
     async def _get(
-        self, http: AsyncClient, path: str, params: Mapping[str, str | int | list[str]]
+        self,
+        http: AsyncClient,
+        path: str,
+        params: Mapping[str, str | int | list[str]],
+        headers: Mapping[str, str] | None = None,
     ) -> Response:
+        """A 304 comes back as it is: only the caller knows what it asked conditionally."""
         for attempt in range(1, ATTEMPTS):
             await self._sleep(self._pause_seconds)  # one request at a time, never in a burst
             try:
-                response = await http.get(self._base_url + path, params=params)
+                response = await http.get(self._base_url + path, params=params, headers=headers)
             except TransportError:
                 await self._sleep(self._wait(attempt, None))
                 continue
             if response.status_code not in RETRY_STATUSES:
-                response.raise_for_status()
+                if response.status_code != 304:
+                    response.raise_for_status()
                 return response
             await self._sleep(self._wait(attempt, response.headers.get("Retry-After")))
         await self._sleep(self._pause_seconds)
-        response = await http.get(self._base_url + path, params=params)
-        response.raise_for_status()
+        response = await http.get(self._base_url + path, params=params, headers=headers)
+        if response.status_code != 304:
+            response.raise_for_status()
         return response
 
     @staticmethod

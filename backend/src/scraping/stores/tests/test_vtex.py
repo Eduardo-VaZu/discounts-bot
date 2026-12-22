@@ -5,6 +5,7 @@ import pytest
 from httpx import AsyncClient, MockTransport, ReadTimeout, Request, Response
 
 from src.scraping.store_scraper import Reread
+from src.scraping.stores import vtex
 from src.scraping.stores.vtex import StoreUnavailable, VtexScraper
 from src.use_cases.products.sync_products import ScrapedProduct
 
@@ -27,13 +28,14 @@ async def no_sleep(_seconds: float) -> None:
     """The pauses between requests and between retries are not waited for in a test."""
 
 
-def scraper(pages_per_department: int | None = None) -> VtexScraper:
+def scraper(pages_per_department: int | None = None, conditional_get: bool = False) -> VtexScraper:
     return VtexScraper(
         "plazavea",
         BASE_URL,
         pause_seconds=0,
         internal_departments=INTERNAL,
         pages_per_department=pages_per_department,
+        conditional_get=conditional_get,
         sleep=no_sleep,
     )
 
@@ -666,3 +668,164 @@ async def test_a_failing_request_says_nothing_about_its_skus() -> None:
 def test_a_store_has_its_own_interval_only_when_it_was_given_one() -> None:
     assert VtexScraper("a", BASE_URL).interval_minutes is None
     assert VtexScraper("a", BASE_URL, interval_minutes=360).interval_minutes == 360
+
+
+def etag_api(
+    pages: dict[str, list[Any]], etags: dict[str, str], seen: list[Request]
+) -> MockTransport:
+    """A store that answers 304, with no body and no total, to the ETag it still holds. A test
+    changes `pages` and `etags` between rounds. A filter with no ETag is answered without one."""
+
+    def answer(request: Request) -> Response:
+        if "category/tree" in request.url.path:
+            return Response(200, json=TREE)
+        seen.append(request)
+        filter_ = request.url.params["fq"]
+        etag = etags.get(filter_)
+        if etag is not None and request.headers.get("If-None-Match") == etag:
+            return Response(304)
+        found = pages.get(filter_, [])
+        start = int(request.url.params["_from"])
+        headers = {"resources": f"{start}-{start + 49}/{len(found)}"}
+        if etag is not None:
+            headers["ETag"] = etag
+        return Response(206, json=found[start : start + 50], headers=headers)
+
+    return MockTransport(answer)
+
+
+async def round_of(store: VtexScraper, http: AsyncClient) -> list[tuple[str, Decimal]]:
+    return [(p.sku, p.price) async for batch in store.scrape(http) for p in batch]
+
+
+def conditions(seen: list[Request], filter_: str = "C:/2/") -> list[str | None]:
+    return [r.headers.get("If-None-Match") for r in seen if r.url.params["fq"] == filter_]
+
+
+async def test_a_page_read_again_is_asked_with_its_etag_and_a_304_gives_the_same_products() -> None:
+    seen: list[Request] = []
+    store = scraper(conditional_get=True)
+    api = etag_api({"C:/2/": [product("1", 9, 10)]}, {"C:/2/": '"a"'}, seen)
+
+    async with AsyncClient(transport=api) as http:
+        first = await round_of(store, http)
+        second = await round_of(store, http)
+
+    assert first == second == [("1", Decimal(9))]
+    assert conditions(seen) == [None, '"a"']
+
+
+async def test_a_page_that_changed_replaces_what_was_cached() -> None:
+    seen: list[Request] = []
+    pages = {"C:/2/": [product("1", 9, 10)]}
+    etags = {"C:/2/": '"a"'}
+    store = scraper(conditional_get=True)
+
+    async with AsyncClient(transport=etag_api(pages, etags, seen)) as http:
+        await round_of(store, http)
+        pages["C:/2/"] = [product("1", 8, 10)]
+        etags["C:/2/"] = '"b"'
+        changed = await round_of(store, http)
+        unchanged = await round_of(store, http)
+
+    assert changed == unchanged == [("1", Decimal(8))]
+    assert conditions(seen) == [None, '"a"', '"b"']
+
+
+async def test_a_page_answered_without_an_etag_is_not_cached() -> None:
+    seen: list[Request] = []
+    etags = {"C:/2/": '"a"'}
+    store = scraper(conditional_get=True)
+
+    async with AsyncClient(
+        transport=etag_api({"C:/2/": [product("1", 9, 10)]}, etags, seen)
+    ) as http:
+        await round_of(store, http)
+        del etags["C:/2/"]
+        await round_of(store, http)
+        await round_of(store, http)
+
+    assert conditions(seen) == [None, '"a"', None]
+
+
+async def test_a_store_that_did_not_opt_in_never_asks_conditionally() -> None:
+    seen: list[Request] = []
+    store = scraper()
+    api = etag_api({"C:/2/": [product("1", 9, 10)]}, {"C:/2/": '"a"'}, seen)
+
+    async with AsyncClient(transport=api) as http:
+        await round_of(store, http)
+        await round_of(store, http)
+
+    assert conditions(seen) == [None, None]
+
+
+async def test_the_oldest_page_leaves_a_full_cache(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(vtex, "MAX_CACHED_PAGES", 2)
+    seen: list[Request] = []
+    pages = {"C:/2/": cheap(51), "C:/3/": [product("x", 9, 10)]}
+    store = scraper(conditional_get=True)
+
+    async with AsyncClient(
+        transport=etag_api(pages, {"C:/2/": '"a"', "C:/3/": '"c"'}, seen)
+    ) as http:
+        await round_of(store, http)
+        seen.clear()
+        await round_of(store, http)
+
+    # Three pages, room for two: by the time each is asked again it has been dropped.
+    assert [r.headers.get("If-None-Match") for r in seen] == [None, None, None]
+
+
+def queued(replies: list[Response], seen: list[Request]) -> MockTransport:
+    """Answers the pages of the Bebidas department with `replies`, in order."""
+
+    def answer(request: Request) -> Response:
+        if "category/tree" in request.url.path:
+            return Response(200, json=TREE[:1])
+        seen.append(request)
+        return replies.pop(0)
+
+    return MockTransport(answer)
+
+
+def page_with_etag() -> Response:
+    return Response(206, json=[product("1", 9, 10)], headers={"resources": "0-49/1", "ETag": '"a"'})
+
+
+async def test_a_304_for_a_page_never_cached_is_asked_again() -> None:
+    seen: list[Request] = []
+
+    async with AsyncClient(transport=queued([Response(304), page_with_etag()], seen)) as http:
+        found = await round_of(scraper(conditional_get=True), http)
+
+    assert found == [("1", Decimal(9))]
+    assert len(seen) == 2
+
+
+async def test_a_retried_conditional_request_keeps_its_etag() -> None:
+    seen: list[Request] = []
+    store = scraper(conditional_get=True)
+    replies = [page_with_etag(), Response(429), Response(304)]
+
+    async with AsyncClient(transport=queued(replies, seen)) as http:
+        await round_of(store, http)
+        again = await round_of(store, http)
+
+    assert again == [("1", Decimal(9))]
+    assert [r.headers.get("If-None-Match") for r in seen] == [None, '"a"', '"a"']
+
+
+async def test_the_re_read_of_open_offers_is_never_conditional() -> None:
+    seen: list[Request] = []
+
+    def answer(request: Request) -> Response:
+        seen.append(request)
+        return Response(200, json=[product("1", 9, 10)], headers={"ETag": '"a"'})
+
+    store = scraper(conditional_get=True)
+    async with AsyncClient(transport=MockTransport(answer)) as http:
+        for _ in range(2):
+            assert [batch async for batch in store.scrape_products(http, ["1"])]
+
+    assert [r.headers.get("If-None-Match") for r in seen] == [None, None]
