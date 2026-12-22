@@ -12,6 +12,16 @@ For each of plazavea, oechsle and promart:
 2. **Pass** = zero cases where the content hash changed and the ETag did not, and at least one observed ETag change. A store with no observed content change in the window is inconclusive: extend the window, do not enable.
 3. Record the result per store in this file. Only passing stores get `conditional_get=True` in `STORES`.
 
+**Status:** code and tests done, no store enabled. Spike started 2026-12-22 with `../spike/conditional_get_spike.py`, in the container `conditional-get-spike`, for 24 h. It hashes availability too, not only the prices. To judge it, from the repo root:
+
+```bash
+docker compose run --rm --no-deps -e PYTHONPATH=/app -v "$PWD/_bmad-output/specs/spec-skip-unchanged-writes-and-conditional-get/spike:/spike" backend python /spike/conditional_get_spike.py report
+```
+
+Result per store: pending.
+
+The cache also keeps each page's `total`, because a `304` does not have to repeat the `resources` header.
+
 ## Behavior
 
 - `VtexScraper(..., conditional_get: bool = False)`. When true, `_get` for the product-search endpoint sends `If-None-Match` if it holds an ETag for that exact URL and parameters.
