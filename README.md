@@ -68,8 +68,8 @@ install them there. That copy is for the editor only; the app and the checks use
 
 A store is a `StoreScraper` in `backend/src/scraping/stores/`, listed in `STORES`. It returns
 `ScrapedProduct`s and never touches the database or the bot. Stores on VTEX share the same API,
-so one scraper class can serve several of them. Scrape politely: one store at a time, through
-the shared HTTP client.
+so one scraper class can serve several of them. Scrape politely: stores are read at the same time,
+but one request at a time to each, through the shared HTTP client.
 
 ## Docs for contributors
 
