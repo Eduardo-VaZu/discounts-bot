@@ -604,6 +604,11 @@ async def forget_chat(chat_id: int) -> None:
     await unsubscribe_chat(UnsubscribeChatCommand(chat_id=chat_id))
 
 
+async def pause_topic(chat_id: int, thread_id: int) -> None:
+    # A paused topic is not selected for again; /tema reanudar brings it back.
+    await update_topic(UpdateTopicCommand(chat_id=chat_id, thread_id=thread_id, enabled=False))
+
+
 def dispatcher_data(
     allowed: Sequence[int], fill_topic: Callable[[int, int], Awaitable[None]], notifier: Notifier
 ) -> dict[str, object]:
@@ -658,7 +663,7 @@ async def main() -> None:
         await bot.set_my_commands(COMMANDS)
     except TelegramAPIError:
         logger.exception("could not register the bot commands, going on without the menu")
-    notifier = TelegramNotifierAdapter(bot, subscribed_chats, forget_chat)
+    notifier = TelegramNotifierAdapter(bot, subscribed_chats, forget_chat, pause_topic)
 
     async def fill_topic_of(chat_id: int, thread_id: int) -> None:
         await fill_topic(notifier, allowed, chat_id, thread_id)

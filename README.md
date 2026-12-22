@@ -36,6 +36,9 @@ make up                # database, pgAdmin, migrations and the worker
 `TELEGRAM_CHAT_IDS` in the root `.env` lists the chats the bot answers: with an empty list it
 answers nobody. The database is published on `127.0.0.1` only.
 
+A topic the bot can no longer write to (deleted or closed by hand, bot removed or without the
+right to post) is paused; `/tema reanudar` brings it back.
+
 Ports and credentials live in the root `.env`. After changing it, run `make up` again: a running
 container keeps the values it started with. The worker does not reload on a code change:
 run `docker compose restart worker`.

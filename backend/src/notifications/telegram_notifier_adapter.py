@@ -27,6 +27,13 @@ PRIVATE_INTERVAL = 1.0
 MAX_FLOOD_WAIT = 60
 # What Telegram answers to an edit that has nothing left to do.
 NOTHING_TO_EDIT = ("message to edit not found", "message is not modified")
+# What Telegram answers to a topic that will refuse every send until someone changes the group.
+TOPIC_UNWRITABLE = (
+    "message thread not found",
+    "TOPIC_CLOSED",
+    "TOPIC_DELETED",
+    "not enough rights",
+)
 
 
 class TelegramNotifierAdapter(Notifier):
@@ -35,12 +42,14 @@ class TelegramNotifierAdapter(Notifier):
         bot: Bot,
         list_chats: Callable[[], Awaitable[list[int]]],
         forget_chat: Callable[[int], Awaitable[None]],
+        pause_topic: Callable[[int, int], Awaitable[None]],
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         self._bot = bot
         self._list_chats = list_chats
         self._forget_chat = forget_chat
+        self._pause_topic = pause_topic
         self._clock = clock
         self._sleep = sleep
         # When each chat may get its next message.
@@ -54,10 +63,15 @@ class TelegramNotifierAdapter(Notifier):
         # the caller learns it from the None and keeps the offers for the next round.
         try:
             return await self._send(chat_id, text, thread_id)
-        except TelegramForbiddenError:
+        except TelegramForbiddenError as error:
             await self._forget(chat_id)
+            if thread_id is not None:  # the bot was taken out of the group of the topic
+                await self._pause(chat_id, thread_id, error.message)
             return None
-        except TelegramAPIError:
+        except TelegramAPIError as error:
+            if thread_id is not None and any(why in error.message for why in TOPIC_UNWRITABLE):
+                await self._pause(chat_id, thread_id, error.message)
+                return None
             logger.exception("could not publish in topic %s of chat %s", thread_id, chat_id)
             return None
 
@@ -112,6 +126,12 @@ class TelegramNotifierAdapter(Notifier):
         # The user blocked the bot or left the chat: it will not get any message.
         logger.info("chat %s blocked the bot, it is unsubscribed", chat_id)
         await self._forget_chat(chat_id)
+
+    async def _pause(self, chat_id: int, thread_id: int, why: str) -> None:
+        logger.warning(
+            "topic %s of chat %s cannot be written to, it is paused: %s", thread_id, chat_id, why
+        )
+        await self._pause_topic(chat_id, thread_id)
 
     async def _paced[T](self, chat_id: int, call: Callable[[], Awaitable[T]]) -> T:
         """Runs a call to Telegram no sooner than the chat's pace allows. If Telegram still says

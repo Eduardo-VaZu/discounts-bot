@@ -22,7 +22,7 @@ class Clock:
 
 def adapter(bot: AsyncMock, clock: Clock) -> TelegramNotifierAdapter:
     return TelegramNotifierAdapter(
-        bot, AsyncMock(), AsyncMock(), clock=clock.time, sleep=clock.sleep
+        bot, AsyncMock(), AsyncMock(), AsyncMock(), clock=clock.time, sleep=clock.sleep
     )
 
 
