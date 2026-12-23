@@ -2,6 +2,7 @@
 one line in STORES (the backend-structure skill, "Adding a store")."""
 
 from src.scraping.store_scraper import StoreScraper
+from src.scraping.stores.falabella import FalabellaScraper
 from src.scraping.stores.realplaza import RealPlazaScraper
 from src.scraping.stores.vtex import VtexScraper
 
@@ -18,6 +19,11 @@ STORES: list[StoreScraper] = [
     # ~290k items: same capped walk. Its legacy discount order is loose but still holds 96-100%
     # of each department's real top 250 (checked live), better than Intelligent Search.
     VtexScraper("promart", "https://www.promart.pe", pages_per_department=5),
+    # Its whole catalog is ~19k items, so it is read whole. CATG16067 is "Marca Tottus", its
+    # own brand, whose products are also in the other departments.
+    FalabellaScraper(
+        "tottus", "https://www.tottus.com.pe", "tottus-pe", walk_last=frozenset({"CATG16067"})
+    ),
     # Fixed-price promotions per mall (the ones of its sitemap), read from plain HTML.
     # shortcut: the mall list is fixed here, add a new mall by hand when the sitemap grows.
     RealPlazaScraper(

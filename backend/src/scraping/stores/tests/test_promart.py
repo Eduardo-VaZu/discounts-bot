@@ -16,6 +16,7 @@ def test_promart_is_scraped_after_oechsle() -> None:
         "plazavea",
         "oechsle",
         "promart",
+        "tottus",
         "realplaza",
     ]
 

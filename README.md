@@ -4,7 +4,7 @@ A Telegram bot that tells you when prices drop. A worker scrapes the stores on a
 the last price of every product and posts the discounts and the price drops in a chat or in the
 topics of a forum group.
 
-- Stores: Plaza Vea, Oechsle and Promart, read through the JSON API of VTEX, the platform they run on, and the mall promotions of Real Plaza, read from its plain HTML (no browser).
+- Stores: Plaza Vea, Oechsle and Promart, read through the JSON API of VTEX, the platform they run on; the mall promotions of Real Plaza, read from its plain HTML (no browser), and Tottus, read from the JSON inside its pages.
 - Each offer links to the product and to a "🛒 Agregar" link that puts it in the buyer's cart.
 - `backend/`: one worker process in Python with uv (httpx, Playwright, aiogram, SQLModel, Alembic) and PostgreSQL.
 

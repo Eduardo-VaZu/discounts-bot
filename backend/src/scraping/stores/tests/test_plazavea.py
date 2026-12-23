@@ -15,6 +15,7 @@ def test_plaza_vea_is_the_first_store_scraped() -> None:
         "plazavea",
         "oechsle",
         "promart",
+        "tottus",
         "realplaza",
     ]
 
