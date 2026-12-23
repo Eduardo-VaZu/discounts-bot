@@ -8,9 +8,10 @@ from decimal import Decimal
 from itertools import batched
 from urllib.parse import quote
 
-from httpx import AsyncClient, HTTPError, Response, TransportError
+from httpx import AsyncClient, HTTPError, Response
 from pydantic import BaseModel, Field, TypeAdapter, ValidationError
 
+from src.scraping.polite_get import FAILURES_BEFORE_GIVING_UP, StoreUnavailable, polite_get
 from src.scraping.store_scraper import Reread, StoreScraper
 from src.use_cases.products.sync_products import ScrapedProduct
 
@@ -22,21 +23,8 @@ PAGE_SIZE = 50
 QUERY_LIMIT = 2500
 # The lowest minimum of any topic: a capped walk stops at a page with no product this far off.
 MIN_DISCOUNT_PERCENT = 10
-# A store that answers 429 or 5xx is asked again after a pause that doubles; the last attempt's
-# error goes up. A 4xx other than 429 will not change by asking again.
-RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
-ATTEMPTS = 3
-BACKOFF_SECONDS = 2.0
-MAX_RETRY_WAIT = 30.0
-# Departments (or re-read chunks) that fail one after another, each already retried: the store
-# is limiting or down, and going on only hits it harder.
-FAILURES_BEFORE_GIVING_UP = 3
 # Pages kept for conditional requests: a full walk would otherwise hold a whole catalog.
 MAX_CACHED_PAGES = 1000
-
-
-class StoreUnavailable(Exception):
-    """The store failed several requests in a row after retrying: the round gives it up."""
 
 
 class _Category(BaseModel):
@@ -304,31 +292,9 @@ class VtexScraper(StoreScraper):
         params: Mapping[str, str | int | list[str]],
         headers: Mapping[str, str] | None = None,
     ) -> Response:
-        """A 304 comes back as it is: only the caller knows what it asked conditionally."""
-        for attempt in range(1, ATTEMPTS):
-            await self._sleep(self._pause_seconds)  # one request at a time, never in a burst
-            try:
-                response = await http.get(self._base_url + path, params=params, headers=headers)
-            except TransportError:
-                await self._sleep(self._wait(attempt, None))
-                continue
-            if response.status_code not in RETRY_STATUSES:
-                if response.status_code != 304:
-                    response.raise_for_status()
-                return response
-            await self._sleep(self._wait(attempt, response.headers.get("Retry-After")))
-        await self._sleep(self._pause_seconds)
-        response = await http.get(self._base_url + path, params=params, headers=headers)
-        if response.status_code != 304:
-            response.raise_for_status()
-        return response
-
-    @staticmethod
-    def _wait(attempt: int, retry_after: str | None) -> float:
-        """What the store asks for (seconds), else a pause that doubles with each attempt."""
-        if retry_after is not None and retry_after.isdigit():
-            return min(float(retry_after), MAX_RETRY_WAIT)
-        return BACKOFF_SECONDS * 2 ** (attempt - 1)
+        return await polite_get(
+            http, self._base_url + path, self._pause_seconds, self._sleep, params, headers
+        )
 
     @staticmethod
     def _buyable(listing: _Listing) -> tuple[_Item, _Seller] | None:
