@@ -19,9 +19,15 @@ async def no_sleep(_seconds: float) -> None:
     """The pauses between requests and between retries are not waited for in a test."""
 
 
-def scraper(walk_last: frozenset[str] = frozenset()) -> FalabellaScraper:
+def scraper(walk_last: frozenset[str] = frozenset(), max_rereads: int = 300) -> FalabellaScraper:
     return FalabellaScraper(
-        "tottus", BASE_URL, "tottus-pe", walk_last=walk_last, pause_seconds=0, sleep=no_sleep
+        "tottus",
+        BASE_URL,
+        "tottus-pe",
+        walk_last=walk_last,
+        max_rereads=max_rereads,
+        pause_seconds=0,
+        sleep=no_sleep,
     )
 
 
@@ -116,7 +122,9 @@ async def test_every_page_of_a_department_is_read_and_none_past_its_last() -> No
     batches = await scrape(store({"CATG1": pages}, seen=seen))
 
     assert len(batches[0]) == 49
-    assert seen[1:] == ["/tottus-pe/lista/CATG1/x?page=1", "/tottus-pe/lista/CATG1/x?page=2"]
+    # By price: in the default order the pages repeat products and never show others.
+    query = "sortBy=derived.currentPrice%2Casc"
+    assert seen[1:] == [f"/tottus-pe/lista/CATG1/x?page={n}&{query}" for n in (1, 2)]
 
 
 async def test_the_departments_to_walk_last_are_read_after_the_rest() -> None:
@@ -191,12 +199,14 @@ def product_page(product_id: str, *, sku: str = "", out: bool = False, buyable: 
     )
 
 
-async def reread(pages: dict[str, Response], skus: list[str]) -> list[Reread]:
+async def reread(
+    pages: dict[str, Response], skus: list[str], using: FalabellaScraper | None = None
+) -> list[Reread]:
     def answer(request: Request) -> Response:
         return pages[request.url.path.split("/")[3]]
 
     async with AsyncClient(transport=MockTransport(answer)) as http:
-        return [r async for r in scraper().scrape_products(http, skus)]
+        return [r async for r in (using or scraper()).scrape_products(http, skus)]
 
 
 async def test_a_product_read_again_keeps_the_identity_the_walk_gave_it() -> None:
@@ -238,6 +248,19 @@ async def test_three_rereads_failing_in_a_row_give_the_store_up() -> None:
 
     with pytest.raises(StoreUnavailable):
         await reread(pages, ["1/11", "2/21", "3/31"])
+
+
+async def test_a_round_rereads_only_so_many_and_the_next_one_goes_on_with_the_rest() -> None:
+    pages = {i: Response(200, text=product_page(i)) for i in ("1", "2", "3")}
+    store = scraper(max_rereads=2)
+
+    rounds = [await reread(pages, ["3/31", "1/11", "2/21"], using=store) for _ in range(3)]
+
+    assert [[p.sku for r in answered for p in r.found] for answered in rounds] == [
+        ["1/11", "2/21"],
+        ["3/31", "1/11"],
+        ["2/21", "3/31"],
+    ]
 
 
 def test_tottus_is_listed_once() -> None:

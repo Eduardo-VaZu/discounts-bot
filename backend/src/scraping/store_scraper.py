@@ -40,4 +40,4 @@ class StoreScraper(ABC):
     def scrape_products(self, http: AsyncClient, skus: Sequence[str]) -> AsyncIterator[Reread]:
         """Only these products, by the sku this store saved them with, a `Reread` for each
         request the store answered. A request that fails gives none, so its skus are neither
-        found nor gone."""
+        found nor gone; nor are those a store leaves for a later round."""

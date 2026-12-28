@@ -6,6 +6,7 @@ import asyncio
 import logging
 import math
 import re
+from bisect import bisect_right
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from decimal import Decimal
 
@@ -22,6 +23,9 @@ NEXT_DATA = re.compile(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.DOT
 CATEGORY_ID = re.compile(r"/lista/([^/]+)")
 # What a buyer without the store's card pays, first match. `cmrPrice` is the card's: never read.
 CURRENT_PRICES = ("eventPrice", "internetPrice", "normalPrice")
+# In the default order ("recommended") the pages of a department repeat products and never show
+# others: a quarter of Abarrotes (checked live). By price it is about a tenth.
+WALK_ORDER = "derived.currentPrice,asc"
 
 
 class _Price(BaseModel):
@@ -129,16 +133,21 @@ class FalabellaScraper(StoreScraper):
         base_url: str,
         site: str,
         walk_last: frozenset[str] = frozenset(),
+        max_rereads: int = 300,
         pause_seconds: float = 1.0,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ) -> None:
         """`site`: the first segment of the store's paths (`tottus-pe`). `walk_last`: ids of the
         departments that only repeat other departments' products (the store's own brand), so
-        each product keeps its real department as category."""
+        each product keeps its real department as category. `max_rereads`: the most products
+        read again in one round, so a long list of open offers never outgrows the round limit."""
         self._name = name
         self._base_url = base_url
         self._site_url = f"{base_url}/{site}"
         self._walk_last = walk_last
+        self._max_rereads = max_rereads
+        # The last sku read again: the next round goes on after it.
+        self._reread_after = ""
         self._pause_seconds = pause_seconds
         self._sleep = sleep
 
@@ -170,7 +179,7 @@ class FalabellaScraper(StoreScraper):
     ) -> AsyncIterator[Reread]:
         # A product has its own page and no request answers several.
         failed_in_a_row = 0
-        for sku in skus:
+        for sku in self._next_rereads(skus):
             try:
                 product = await self._read_product(http, sku)
             except HTTPError, ValueError:
@@ -186,6 +195,15 @@ class FalabellaScraper(StoreScraper):
                 yield Reread(self.name, [], [sku])
             else:
                 yield Reread(self.name, [product], [])
+
+    def _next_rereads(self, skus: Sequence[str]) -> list[str]:
+        """The next `max_rereads` in sku order, going round, so every one gets its turn."""
+        ordered = sorted(skus)
+        start = bisect_right(ordered, self._reread_after)
+        picked = (ordered[start:] + ordered[:start])[: self._max_rereads]
+        if picked:
+            self._reread_after = picked[-1]
+        return picked
 
     async def _departments(self, http: AsyncClient) -> list[str]:
         response = await self._get(http, self._site_url)
@@ -205,7 +223,7 @@ class FalabellaScraper(StoreScraper):
     ) -> None:
         number, pages = 1, 1
         while number <= pages:
-            response = await self._get(http, url, {"page": number})
+            response = await self._get(http, url, {"page": number, "sortBy": WALK_ORDER})
             listing = _page_props(response.text, _Listing)
             pages = math.ceil(listing.pagination.count / listing.pagination.per_page)
             # The last crumb is the department itself, the same one a product page ends with.

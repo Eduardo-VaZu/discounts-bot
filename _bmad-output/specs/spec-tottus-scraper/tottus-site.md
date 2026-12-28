@@ -14,6 +14,9 @@ Observed live on 2026-12-22, anonymous requests, from the development machine. U
 
 - `results[]`, `pagination {count, perPage: 48, currentPage}`. `?page=N` from 1; a page past the last redirects to `/tottus-pe/noResult`.
 - The first page holds 56 items, and pages overlap: drop repeated skus.
+- In the default order (`_score`) the overlap hides products (2026-12-23): Belleza 278 of 341 distinct, Abarrotes 651 of 890. With `sortBy=derived.currentPrice,asc`: 337 and 800. The walk uses it.
+- One entry is one product with a `variants` list; in Vestuario the `skuId` shown (the colour) changes between sort orders.
+- Each round re-reads at most 300 open offers the walk did not see, in turn.
 - Item: `productId`, `skuId`, `displayName`, `url`, `mediaUrls[]`, `prices[]`, `sellerId` (`TOTTUS_PERU` in the samples), `availability` (shipping labels only, no stock flag).
 - Price entry: `{type, price: [string], crossed}`. Types seen: `internetPrice` (current), `normalPrice` (crossed, before discount). Falabella platform also uses `eventPrice` (current) and `cmrPrice` (store card). Thousands take a comma: `"21,300"`.
 
