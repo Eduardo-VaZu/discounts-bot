@@ -13,14 +13,18 @@ from decimal import Decimal
 from httpx import AsyncClient
 from pydantic import BaseModel, Field
 
+from src.scraping.polite_get import polite_get
 from src.scraping.store_scraper import Reread, StoreScraper
 from src.use_cases.products.sync_products import ScrapedProduct
 
 # The Next.js data of a page comes as strings pushed into the document: they join into JSON.
 FLIGHT_CHUNK = re.compile(r'self\.__next_f\.push\(\[1,("(?:[^"\\]|\\.)*")\]\)')
 PROMOTION_START = '{"id":"promotion-mall-'
-PRICE = re.compile(r"S/\s*(\d+(?:[.,]\d+)?)")
-REGULAR_PRICE = re.compile(r"precio\s+regular\W*S/\s*(\d+(?:[.,]\d+)?)", re.IGNORECASE)
+# "1,299.90", "1,299", "12.90" or "12,90": three digits after a mark are thousands, not cents.
+NUMBER = r"(\d{1,3}(?:[.,]\d{3})+(?!\d)(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?)"
+THOUSANDS_MARK = re.compile(r"[.,](?=\d{3})")
+PRICE = re.compile(rf"S/\s*{NUMBER}")
+REGULAR_PRICE = re.compile(rf"precio\s+regular\W*S/\s*{NUMBER}", re.IGNORECASE)
 PAUSE_SECONDS = 1.0
 
 
@@ -41,7 +45,7 @@ class _Promotion(BaseModel):
 
 
 def _amount(text: str) -> Decimal:
-    return Decimal(text.replace(",", "."))
+    return Decimal(THOUSANDS_MARK.sub("", text).replace(",", "."))
 
 
 def _promotions(html: str) -> list[_Promotion]:
@@ -108,11 +112,11 @@ class RealPlazaScraper(StoreScraper):
 
     async def scrape(self, http: AsyncClient) -> AsyncIterator[list[ScrapedProduct]]:
         seen: set[str] = set()
-        for index, mall in enumerate(self._malls):
-            if index:
-                await self._sleep(PAUSE_SECONDS)  # one request at a time, never in a burst
-            response = await http.get(f"{self._base_url}/{mall}/promociones")
-            response.raise_for_status()  # a failing mall gives the store up for this round
+        for mall in self._malls:
+            # A mall that still fails after its retries gives the store up for this round.
+            response = await polite_get(
+                http, f"{self._base_url}/{mall}/promociones", PAUSE_SECONDS, self._sleep
+            )
             batch: list[ScrapedProduct] = []
             for promotion in _promotions(response.text):
                 product = _product(self.name, self._base_url, promotion)

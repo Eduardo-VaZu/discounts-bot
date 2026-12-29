@@ -2,7 +2,7 @@ from decimal import Decimal
 from pathlib import Path
 
 import pytest
-from httpx import AsyncClient, HTTPStatusError, MockTransport, Request, Response
+from httpx import AsyncClient, HTTPStatusError, MockTransport, ReadTimeout, Request, Response
 
 from src.scraping.stores import STORES
 from src.scraping.stores.realplaza import RealPlazaScraper
@@ -90,6 +90,35 @@ async def test_a_mall_that_fails_gives_the_store_up() -> None:
     async with reader([], status=503) as http:
         with pytest.raises(HTTPStatusError):
             [b async for b in scraper("primavera").scrape(http)]
+
+
+async def test_a_mall_that_answers_on_the_second_try_costs_nothing() -> None:
+    seen: list[Request] = []
+
+    def answer(request: Request) -> Response:
+        seen.append(request)
+        if len(seen) == 1:
+            raise ReadTimeout("slow", request=request)
+        return Response(200, text=PAGE)
+
+    async with AsyncClient(transport=MockTransport(answer)) as http:
+        products = await read_products(http, "primavera")
+
+    assert len(seen) == 2 and len(products) == 4
+
+
+async def test_a_price_with_thousands_is_read_whole() -> None:
+    page = PAGE.replace("20.90", "1,299.90").replace("S/ 12.90", "S/ 1,099")
+    assert page != PAGE
+
+    def answer(_: Request) -> Response:
+        return Response(200, text=page)
+
+    async with AsyncClient(transport=MockTransport(answer)) as http:
+        products = await read_products(http, "primavera")
+
+    pizza = next(p for p in products if p.sku == "10518")
+    assert (pizza.price, pizza.list_price) == (Decimal("1099"), Decimal("1299.90"))
 
 
 async def test_a_reread_finds_the_asked_promotions_and_calls_the_others_gone() -> None:
