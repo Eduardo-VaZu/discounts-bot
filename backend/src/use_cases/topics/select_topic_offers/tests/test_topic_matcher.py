@@ -74,6 +74,25 @@ def test_a_product_that_only_mentions_windows_or_a_licensed_brand_stays() -> Non
         assert topic_takes(topic(1, 99), product("10", name=name)), name
 
 
+def test_vitamins_and_supplements_are_in_no_topic() -> None:
+    # Third-party sellers list them at half of a price they never had.
+    for category in (
+        "Supermercado/Mercado Saludable/Vitaminas/Vitaminas orgánicas",
+        "Cuidado Personal y Salud/Vitaminas y Nutrición/Proteínas",
+        "Deportes/Nutrición Deportiva/Suplementos Deportivos",
+        "Wellness/Suplementación/Vitaminas en polvo",
+    ):
+        assert not topic_takes(topic(1, 99), product("10", category)), category
+
+
+def test_a_cosmetic_with_vitamins_and_the_food_of_pets_stay() -> None:
+    serum = product("10", "Belleza/Cuidado Facial/Sérum para el Rostro", "Sérum Vitamina C")
+    dog = product("10", "Mascotas/Salud e higiene para perros/Vitaminas y suplementos para perros")
+
+    assert topic_takes(topic(1, 99), serum)
+    assert topic_takes(topic(1, 99), dog)
+
+
 def test_a_category_word_matches_whatever_accents_the_store_writes() -> None:
     assert topic_takes(topic(categories=["tecnología"]), product("10", "Tecnologia"))
     assert topic_takes(topic(categories=["lacteos"]), product("10", "LÁCTEOS y Huevos"))
