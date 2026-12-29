@@ -27,8 +27,9 @@ class ProductRepository(BaseRepository[Product]):
     ) -> list[Product]:
         """The biggest discounts first, among the products with a category whose discount is
         within a point of the range and whose category holds any of the words (any when there
-        are none). A point of margin: SQL and Python round a half differently, so the caller
-        rounds and decides the edges."""
+        are none), read as the topics do: no accents, and "word/" is a whole department. A point
+        of margin: SQL and Python round a half differently, so the caller rounds and decides the
+        edges."""
 
     @abstractmethod
     async def count_offers_by_department(self) -> list[tuple[str, int]]:

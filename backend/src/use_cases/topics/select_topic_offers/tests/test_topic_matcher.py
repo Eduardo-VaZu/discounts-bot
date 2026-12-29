@@ -72,3 +72,32 @@ def test_a_product_that_only_mentions_windows_or_a_licensed_brand_stays() -> Non
     pencil_case = "Cartuchera Escolar Mickey Mouse Importado de Licencia"
     for name in (laptop, desk, toy, pencil_case):
         assert topic_takes(topic(1, 99), product("10", name=name)), name
+
+
+def test_a_category_word_matches_whatever_accents_the_store_writes() -> None:
+    assert topic_takes(topic(categories=["tecnología"]), product("10", "Tecnologia"))
+    assert topic_takes(topic(categories=["lacteos"]), product("10", "LÁCTEOS y Huevos"))
+    assert topic_takes(topic(categories=["bebes y niños/"]), product("10", "Bebés y Niños"))
+
+
+def test_a_word_that_ends_in_a_slash_is_a_whole_department() -> None:
+    bedroom = topic(categories=["dormitorio/"])
+
+    # Tottus saves the department alone, with nothing after it.
+    assert topic_takes(bedroom, product("10", "Dormitorio"))
+    assert topic_takes(bedroom, product("10", "Dormitorio/Almohadas"))
+    assert not topic_takes(bedroom, product("10", "Muebles/Dormitorio/Camas"))
+    assert not topic_takes(bedroom, product("10", "Dormitorio Infantil/Camas"))
+
+
+def test_a_price_error_that_rounds_to_100_percent_is_the_best_offer_not_a_lost_one() -> None:
+    tv = product("19").model_copy(update={"list_price": Decimal("4999")})
+
+    assert topic_takes(topic(70, 99), tv)
+
+
+def test_an_offer_that_saves_only_cents_is_in_no_topic() -> None:
+    candy = product("1").model_copy(update={"list_price": Decimal("3.99")})
+
+    assert not topic_takes(topic(1, 99), candy)  # 75% off, but it saves S/ 2.99
+    assert topic_takes(topic(1, 99), candy.model_copy(update={"list_price": Decimal("4")}))

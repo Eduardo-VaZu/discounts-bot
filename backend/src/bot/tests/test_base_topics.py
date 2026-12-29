@@ -66,3 +66,28 @@ def test_a_deep_offer_goes_to_remates_and_a_normal_one_to_its_rubro() -> None:
 def test_a_word_that_is_also_in_a_subcategory_does_not_pull_the_offer_into_two_topics() -> None:
     # "limpieza facial" is Belleza, not the Limpieza rubro of OTROS & VARIOS.
     assert takers(product("Belleza/Cuidado Facial/Limpieza Facial", "60")) == ["BELLEZA & PERFUMES"]
+
+
+def test_the_departments_of_every_store_have_a_topic() -> None:
+    # As the stores name them (2026-12-29): Tottus with no path, Oechsle often with no accents.
+    for category, name in (
+        ("Tecnologia", "TECNOLOGÍA & GAMING"),
+        ("Juguetería", "TECNOLOGÍA & GAMING"),
+        ("Dormitorio", "HOGAR & ELECTRO"),
+        ("Menaje y Organización", "HOGAR & ELECTRO"),
+        ("Ferretería/Tornillos", "HOGAR & ELECTRO"),
+        ("Gasfiteria/Griferia", "HOGAR & ELECTRO"),
+        ("Deco Hogar/Cojines", "HOGAR & ELECTRO"),
+        ("Dermatología/Facial", "BELLEZA & PERFUMES"),
+        ("Cuidado Capilar", "BELLEZA & PERFUMES"),
+        ("Moda/Mujer", "MODA & CALZADO"),
+        ("Comida", "COMIDA & SUPER"),
+        ("Snacks", "COMIDA & SUPER"),
+        ("Lacteos", "COMIDA & SUPER"),
+        ("Supermercado/Limpieza", "COMIDA & SUPER"),
+        ("Limpieza", "OTROS & VARIOS"),
+        ("Infantil/Jugueteria", "OTROS & VARIOS"),
+        ("Bebés y Niños", "OTROS & VARIOS"),
+        ("Oficina y escolar/Cuadernos", "OTROS & VARIOS"),
+    ):
+        assert takers(product(category, "60")) == [name], category

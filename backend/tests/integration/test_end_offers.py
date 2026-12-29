@@ -114,7 +114,10 @@ async def test_an_offer_that_went_back_up_ends_its_message(session: AsyncSession
         (
             CHAT,
             501,
-            [EndedBlock(text="block a", ended=True), EndedBlock(text="block b", ended=False)],
+            [
+                EndedBlock(store="plazavea", text="block a", ended=True),
+                EndedBlock(store="plazavea", text="block b", ended=False),
+            ],
         )
     ]
     assert len(ended[0].offer_ids) == 1
@@ -276,3 +279,33 @@ async def test_an_offer_that_is_still_live_is_not_published_again_at_the_same_pr
     assert await selected(session, "50") == []
     stored = (await session.exec(select(SentOffer))).one()
     assert not stored.ended
+
+
+async def test_an_offer_of_a_digest_ends_with_the_title_its_message_needs(
+    session: AsyncSession,
+) -> None:
+    t = await topic_id(session)
+    offers = [
+        o.model_copy(update={"heading": "title"})
+        for o in (sent("a", "10", 501, 0), sent("b", "20", 501, 1))
+    ]
+    await publish(session, t, *offers)
+    await now_costs(session, a="15", b="20")
+
+    [message] = await to_end(session)
+
+    assert message.heading == "title"
+    assert [(b.store, b.text, b.ended) for b in message.blocks] == [
+        ("plazavea", "block a", True),
+        ("plazavea", "block b", False),
+    ]
+
+
+async def test_an_offer_that_went_alone_has_no_title(session: AsyncSession) -> None:
+    t = await topic_id(session)
+    await publish(session, t, sent("a", "10", 501))
+    await now_costs(session, a="15")
+
+    [message] = await to_end(session)
+
+    assert message.heading is None

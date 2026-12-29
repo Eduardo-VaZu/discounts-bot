@@ -8,6 +8,8 @@ sources: []
 
 # Per-offer messages and an hourly discount report
 
+> **Superseded in part (2026-12-29).** The topics now publish one digest per hour grouped by store, chosen among all the stores; only exceptional offers keep CAP-1's own message, and the hourly report is gone. The README says how it works today.
+
 ## Why
 
 An opportunity to capture, plus a pain. Today a topic gets up to 8 offers glued into one text, so a reader scans a wall of blocks and the ended-offer edit rewrites the whole message. The operator's other bot sends one message per result and reads better. Sending one message per offer is only safe if sends are paced: Telegram allows about 20 messages per minute per group and about 1 per second per chat, and the notifier has no pacing or `retry_after` handling today. An hourly report gives group members one place to see what the hour brought.

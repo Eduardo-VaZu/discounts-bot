@@ -1,8 +1,8 @@
 # discounts-bot
 
 A Telegram bot that tells you when prices drop. A worker scrapes the stores on a schedule, saves
-the last price of every product and posts the discounts and the price drops in a chat or in the
-topics of a forum group.
+the last price of every product and posts the price drops in a chat and the discounts in the topics
+of a forum group: one digest per topic every hour, from 8:00 to 23:00 in Lima, grouped by store.
 
 - Stores: Plaza Vea, Oechsle and Promart, read through the JSON API of VTEX, the platform they run on; the mall promotions of Real Plaza, read from its plain HTML (no browser), and Tottus, read from the JSON inside its pages.
 - Each offer links to the product and to a "🛒 Agregar" link that puts it in the buyer's cart.
@@ -19,6 +19,14 @@ topics of a forum group.
 | `/tiendas` | The stores it checks |
 | `/temas`, `/tema` | The topics of a forum group and their rules (admins manage them) |
 | `/start`, `/stop` | Start or stop the price-drop alerts |
+
+A digest holds the best 20 offers of its topic among all the stores, up to 8 of each while others
+have some. An exceptional offer (80% off or more that saves at least S/ 50) does not wait: it goes
+out in its own message, up to 5 an hour per topic. An offer that saves under S/ 3 is not published.
+`/tema base` creates the topics by rubro, and run again it brings their rules up to date.
+
+A group with topics gets no price-drop alerts apart, since its topics already show those offers.
+A chat that says `/stop` stays out until it says `/start`, also after a restart.
 
 ## Start
 

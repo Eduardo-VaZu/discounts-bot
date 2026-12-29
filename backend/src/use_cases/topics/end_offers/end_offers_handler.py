@@ -27,8 +27,11 @@ class EndOffersHandler(Handler[EndOffersCommand, list[EndedMessage]]):
                     EndedMessage(
                         chat_id=topic.chat_id,
                         message_id=message_id,
+                        heading=next((o.heading for o in offers if o.heading), None),
                         blocks=[
-                            EndedBlock(text=o.block, ended=o.ended or o.id in ending_ids)
+                            EndedBlock(
+                                store=o.store, text=o.block, ended=o.ended or o.id in ending_ids
+                            )
                             for o in offers
                             if o.block
                         ],

@@ -10,4 +10,4 @@ class ListSubscribersHandler(Handler[ListSubscribersQuery, list[int]]):
         self._subscribers = subscribers
 
     async def handle(self, message: ListSubscribersQuery) -> list[int]:
-        return sorted(s.chat_id for s in await self._subscribers.find_all())
+        return sorted(s.chat_id for s in await self._subscribers.find_to_tell())

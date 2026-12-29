@@ -26,6 +26,7 @@ class MarkOffersPublishedHandler(Handler[MarkOffersPublishedCommand, None]):
                         position=p.position,
                         block=p.block,
                         percent=p.percent,
+                        heading=p.heading,
                     )
                     for p in message.prices
                 },

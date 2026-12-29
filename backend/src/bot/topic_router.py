@@ -65,7 +65,7 @@ async def topic(
             return
         match action.lower():
             case "base":
-                await make_base(message, bot, create_topic, list_topics, fill_topic)
+                await make_base(message, bot, create_topic, update_topic, list_topics, fill_topic)
             case "crear":
                 await create(message, bot, text, create_topic, fill_topic)
             case "editar":
@@ -125,13 +125,32 @@ async def make_base(
     message: Message,
     bot: Bot,
     create_topic: CreateTopic,
+    update_topic: UpdateTopic,
     list_topics: ListTopics,
     fill_topic: FillTopic,
 ) -> None:
-    """The base topics this group does not have yet, by name: running it twice repeats nothing,
-    and a topic the administrator made or renamed by hand is never touched."""
+    """The base topics this group does not have yet, by name, and today's rules for the ones it
+    has: running it twice repeats nothing. A topic the administrator made or edited by hand is
+    never touched, since /tema editar gives it a name with its range."""
     chat_id = message.chat.id
-    have = {t.name for t in await list_topics(ListTopicsQuery(chat_id=chat_id))}
+    have = {t.name: t for t in await list_topics(ListTopicsQuery(chat_id=chat_id))}
+    outdated = [
+        (t.thread_id, b)
+        for b in BASE_TOPICS
+        if (t := have.get(b.name)) is not None
+        and (t.min_percent, t.max_percent, tuple(t.categories))
+        != (b.min_percent, b.max_percent, b.categories)
+    ]
+    for thread_id, b in outdated:
+        await update_topic(
+            UpdateTopicCommand(
+                chat_id=chat_id,
+                thread_id=thread_id,
+                min_percent=b.min_percent,
+                max_percent=b.max_percent,
+                categories=b.categories,
+            )
+        )
     missing = [b for b in BASE_TOPICS if b.name not in have]
     saved = [
         await make_topic(
@@ -150,7 +169,9 @@ async def make_base(
         for b in missing
     ]
     await message.answer(
-        base_topics_text(created=len(saved), existing=len(BASE_TOPICS) - len(saved))
+        base_topics_text(
+            created=len(saved), existing=len(BASE_TOPICS) - len(saved), updated=len(outdated)
+        )
     )
     for topic_saved in saved:
         await fill_topic(chat_id, topic_saved.thread_id)

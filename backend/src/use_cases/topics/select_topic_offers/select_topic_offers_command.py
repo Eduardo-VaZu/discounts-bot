@@ -9,3 +9,5 @@ class SelectTopicOffersCommand:
     products: Sequence[ScrapedProduct]
     # (store, sku) of the products whose price is the lowest ever seen.
     record_lows: frozenset[tuple[str, str]] = frozenset()
+    # Only the exceptional offers, which go out at once and not in the digest.
+    alone: bool = False

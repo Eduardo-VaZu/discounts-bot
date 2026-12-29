@@ -21,6 +21,7 @@ class SentRecord:
     position: int = 0
     block: str | None = None
     percent: int | None = None
+    heading: str | None = None
 
 
 @dataclass(frozen=True)
@@ -75,11 +76,7 @@ class SentOfferRepository(BaseRepository[SentOffer]):
         """The offers a topic published in one message, in their order."""
 
     @abstractmethod
-    async def find_since(self, topic_id: UUID, window: timedelta) -> list[SentOffer]:
-        """The offers the topic published in the last `window`, by the database clock; a row with
-        no time is left out."""
-
-    @abstractmethod
-    async def count_since(self, topic_id: UUID, window: timedelta) -> int:
-        """How many offers the topic published in the last `window`, by the database clock. A
-        row with no time (saved before it was kept) is not counted."""
+    async def count_since(self, topic_id: UUID, window: timedelta, alone: bool = False) -> int:
+        """How many offers the topic published in the last `window`, by the database clock, or
+        only those that went `alone`, out of a digest. A row with no time (saved before it was
+        kept) is not counted."""

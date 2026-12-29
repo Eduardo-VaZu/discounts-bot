@@ -11,6 +11,9 @@ class SubscribeChatHandler(Handler[SubscribeChatCommand, None]):
 
     async def handle(self, message: SubscribeChatCommand) -> None:
         async def work(repositories: Repositories) -> None:
-            await repositories.subscribers.add_if_missing(message.chat_id)
+            if message.only_if_new:
+                await repositories.subscribers.add_if_missing(message.chat_id)
+            else:
+                await repositories.subscribers.set_stopped(message.chat_id, stopped=False)
 
         await self._unit_of_work.execute(work)

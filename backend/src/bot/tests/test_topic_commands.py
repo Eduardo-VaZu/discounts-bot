@@ -3,7 +3,7 @@ from unittest.mock import AsyncMock, MagicMock, call
 import pytest
 from aiogram.exceptions import TelegramBadRequest
 
-from src.bot.base_topics import BASE_TOPICS
+from src.bot.base_topics import BASE_TOPICS, BaseTopic
 from src.bot.messages import (
     admins_only_text,
     base_topics_text,
@@ -350,10 +350,22 @@ async def test_base_makes_every_base_topic_with_its_rules() -> None:
     assert f.answer == base_topics_text(created=len(BASE_TOPICS), existing=0)
 
 
+def as_saved(base: BaseTopic) -> TopicContract:
+    """A base topic as the group has it, with the rules of today."""
+    return saved().model_copy(
+        update={
+            "name": base.name,
+            "min_percent": base.min_percent,
+            "max_percent": base.max_percent,
+            "categories": list(base.categories),
+        }
+    )
+
+
 async def test_base_does_not_repeat_a_topic_the_group_already_has() -> None:
     f = Fixture("base")
     first = BASE_TOPICS[0]
-    f.list_topics.return_value = [saved().model_copy(update={"name": first.name})]
+    f.list_topics.return_value = [as_saved(first)]
 
     await f.run()
 
@@ -364,12 +376,32 @@ async def test_base_does_not_repeat_a_topic_the_group_already_has() -> None:
 
 async def test_base_run_twice_creates_nothing_the_second_time() -> None:
     f = Fixture("base")
-    f.list_topics.return_value = [saved().model_copy(update={"name": b.name}) for b in BASE_TOPICS]
+    f.list_topics.return_value = [as_saved(b) for b in BASE_TOPICS]
 
     await f.run()
 
     f.nothing_was_changed()
     assert f.answer == base_topics_text(created=0, existing=len(BASE_TOPICS))
+
+
+async def test_base_brings_the_rules_of_an_older_base_topic_up_to_date() -> None:
+    f = Fixture("base")
+    old = as_saved(BASE_TOPICS[1]).model_copy(update={"categories": ["tecnología"]})
+    f.list_topics.return_value = [as_saved(b) for b in BASE_TOPICS if b.name != old.name] + [old]
+
+    await f.run()
+
+    f.bot.create_forum_topic.assert_not_called()
+    f.update_topic.assert_awaited_once_with(
+        UpdateTopicCommand(
+            chat_id=CHAT,
+            thread_id=old.thread_id,
+            min_percent=BASE_TOPICS[1].min_percent,
+            max_percent=BASE_TOPICS[1].max_percent,
+            categories=BASE_TOPICS[1].categories,
+        )
+    )
+    assert f.answer == "Los temas base ya estaban en este grupo; 1 actualizado."
 
 
 async def test_base_takes_back_the_telegram_topic_when_its_rules_fail_to_save() -> None:

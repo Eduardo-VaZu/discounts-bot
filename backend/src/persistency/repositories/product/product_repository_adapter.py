@@ -9,6 +9,7 @@ from src.persistency.models import Product
 from src.persistency.repositories.base_repository_adapter import BaseRepositoryAdapter
 from src.persistency.repositories.clock import since
 from src.persistency.repositories.product.product_repository import ProductRepository
+from src.shared import ACCENTED, PLAIN, fold
 
 # A product no round has read for this long may show a price that is no longer true, so no query
 # that offers products returns it; a round that reads it again brings it back.
@@ -17,6 +18,15 @@ FRESH_FOR = timedelta(days=7)
 
 def fresh() -> ColumnElement[bool]:
     return col(Product.updated_at) >= since(FRESH_FOR)
+
+
+def category_has(word: str) -> ColumnElement[bool]:
+    """The words of a topic as its matcher reads them: no accents, and one that ends in a slash is
+    a whole department."""
+    category = func.translate(func.lower(col(Product.category)), ACCENTED, PLAIN)
+    if word.endswith("/"):
+        return func.concat(category, "/").startswith(fold(word), autoescape=True)
+    return category.contains(fold(word), autoescape=True)
 
 
 class ProductRepositoryAdapter(BaseRepositoryAdapter[Product], ProductRepository):
@@ -71,9 +81,7 @@ class ProductRepositoryAdapter(BaseRepositoryAdapter[Product], ProductRepository
             percentage <= max_percent + 1,
         ]
         if words:
-            conditions.append(
-                or_(*(col(Product.category).icontains(w, autoescape=True) for w in words))
-            )
+            conditions.append(or_(*(category_has(w) for w in words)))
         statement = select(Product).where(*conditions).order_by(percentage.desc()).limit(limit)
         return list((await self._session.exec(statement)).all())
 

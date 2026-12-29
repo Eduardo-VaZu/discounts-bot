@@ -1,4 +1,4 @@
-"""When a topic published an offer: the time the hourly cap and the hourly report count from."""
+"""When a topic published an offer: the time the hourly cap counts from."""
 
 import asyncio
 from collections.abc import AsyncIterator

@@ -179,6 +179,15 @@ async def test_a_word_with_a_wildcard_character_matches_literally(session: Async
     assert [p.sku for p in found] == ["literal"]
 
 
+async def test_the_shortlist_reads_the_words_as_the_matcher_does(session: AsyncSession) -> None:
+    await save_product(session, "accents", "10", category="Lácteos")
+    await save_product(session, "department", "10", category="Dormitorio")
+    await save_product(session, "deeper", "10", category="Muebles/Dormitorio/Camas")
+    await create_topic(session, words=("lacteos", "dormitorio/"))
+
+    assert sorted(await backfill(session) or []) == ["Producto accents", "Producto department"]
+
+
 async def test_a_topic_with_no_words_skips_a_product_with_no_category(
     session: AsyncSession,
 ) -> None:
@@ -218,14 +227,13 @@ class YieldingNotifier(Notifier):
         return True
 
 
-async def test_a_round_and_a_topic_fill_at_once_do_not_repeat_offers_or_pass_the_cap(
-    session: AsyncSession,
+async def test_a_round_and_a_topic_fill_at_once_do_not_repeat_offers(
+    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(worker, "lima_now", lambda: datetime(2026, 12, 29, 12, 0))
     for n in range(5):
         await save_product(session, f"p{n}", str(n + 1))
     await create_topic(session)
-    await session.exec(update(Topic).values(max_per_hour=3))
-    await session.commit()
     scraped = [
         ScrapedProduct(
             store="plazavea",
@@ -247,5 +255,5 @@ async def test_a_round_and_a_topic_fill_at_once_do_not_repeat_offers_or_pass_the
     # /tema creates a topic while a round is publishing its batch: both look at the same hour.
     await asyncio.gather(saved_and_published(), worker.fill_topic(notifier, (), CHAT, THREAD))
 
-    assert len(notifier.sent) == 3
-    assert len(set(notifier.sent)) == 3
+    everything = "\n".join(notifier.sent)
+    assert [everything.count(f">Producto p{n}</a>") for n in range(5)] == [1] * 5

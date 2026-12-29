@@ -1,6 +1,6 @@
-"""The topics `/tema base` creates in a forum group, one per rubro of the catalog. The matcher
-looks for each word inside the whole category path, lowercase, so a word that is also a
-subcategory elsewhere ends in a slash and only matches a top-level category."""
+"""The topics `/tema base` creates in a forum group, one per rubro of the catalog. Every word is a
+whole department (it ends in a slash), written as its store writes it but with no accents, and is
+in one rubro only, so an offer never lands in two."""
 
 from dataclasses import dataclass
 
@@ -8,6 +8,7 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class BaseTopic:
     name: str
+    icon: str
     min_percent: int
     max_percent: int
     # Empty: every category.
@@ -18,68 +19,130 @@ class BaseTopic:
 # one of them and not in two.
 REMATES_FROM = 70
 
+
+def rubro(name: str, icon: str, *departments: str) -> BaseTopic:
+    return BaseTopic(name, icon, 10, REMATES_FROM - 1, tuple(f"{d}/" for d in departments))
+
+
 BASE_TOPICS = (
-    BaseTopic("ERRORES & REMATES", REMATES_FROM, 99, ()),
-    BaseTopic("TECNOLOGÍA & GAMING", 10, REMATES_FROM - 1, ("tecnología", "juguetes y juegos")),
-    BaseTopic(
+    BaseTopic("ERRORES & REMATES", "🔥", REMATES_FROM, 99, ()),
+    rubro(
+        "TECNOLOGÍA & GAMING",
+        "💻",
+        "tecnologia",
+        "smarthome y domotica",
+        "jugueteria",
+        "juguetes y juegos",
+    ),
+    rubro(
         "HOGAR & ELECTRO",
-        10,
-        REMATES_FROM - 1,
-        (
-            "electrohogar",
-            "mejoramiento del hogar",
-            "decohogar",
-            "muebles",
-            "dormitorio/",
-            "terraza y aire libre",
-        ),
+        "🏠",
+        "electrohogar",
+        "electricidad",
+        "iluminacion",
+        "mejoramiento del hogar",
+        "decohogar",
+        "deco hogar",
+        "muebles",
+        "dormitorio",
+        "cocina",
+        "bano",
+        "bazar",
+        "menaje y organizacion",
+        "organizacion",
+        "navidad",
+        "terraza y aire libre",
+        "terrazas",
+        "aire libre",
+        "jardineria",
+        "ferreteria",
+        "gasfiteria",
+        "herramientas",
+        "construccion",
+        "ceramicos y pisos",
+        "pinturas y acabados",
     ),
-    BaseTopic("BELLEZA & PERFUMES", 10, REMATES_FROM - 1, ("belleza", "cuidado personal y salud")),
-    BaseTopic(
+    rubro(
+        "BELLEZA & PERFUMES",
+        "💄",
+        "belleza",
+        "belleza y accesorios",
+        "belleza y cuidado personal",
+        "mia beauty bar",
+        "dermatologia",
+        "cuidado personal",
+        "cuidado personal y salud",
+        "cuidado capilar",
+        "salud",
+        "salud y bienestar",
+        "wellness",
+    ),
+    rubro(
         "MODA & CALZADO",
-        10,
-        REMATES_FROM - 1,
-        (
-            "vestuario",
-            "calzado",
-            "zapatillas",
-            "zapatos",
-            "moda mujer",
-            "moda hombre",
-            "moda infantil",
-        ),
+        "👟",
+        "moda",
+        "moda mujer",
+        "moda hombre",
+        "moda infantil",
+        "vestuario",
+        "calzado",
+        "zapatillas",
+        "zapatos",
     ),
-    BaseTopic(
+    rubro(
         "COMIDA & SUPER",
-        10,
-        REMATES_FROM - 1,
-        (
-            "abarrotes",
-            "bebidas",
-            "vinos, licores",
-            "desayunos",
-            "lácteos",
-            "panadería",
-            "mercado saludable",
-            "quesos y fiambres",
-            "frutas y verduras",
-            "carnes, aves",
-            "congelados",
-            "comidas preparadas",
-        ),
+        "🍔",
+        "abarrotes",
+        "bebidas",
+        "bebidas alcoholicas",
+        "cervezas",
+        "vinos, licores y cervezas",
+        "desayunos",
+        "lacteos",
+        "lacteos y huevos",
+        "huevos y fiambres",
+        "quesos y fiambres",
+        "panaderia",
+        "panaderia y pasteleria",
+        "panaderia pasteleria y reposteria",
+        "mercado saludable",
+        "frutas y verduras",
+        "carnes",
+        "carnes, aves y pescados",
+        "parrilla",
+        "congelados",
+        "productos congelados",
+        "platos preparados",
+        "pollo rostizado y comidas preparadas",
+        "comida",
+        "snacks",
+        "confiteria",
+        "supermercado",
+        "marca tottus",
+        "novedades",
+        "packs",
     ),
-    BaseTopic(
+    rubro(
         "OTROS & VARIOS",
-        10,
-        REMATES_FROM - 1,
-        (
-            "bebé e infantil",
-            "deportes",
-            "librería y oficina",
-            "mascotas",
-            "automotriz",
-            "limpieza/",
-            "accesorios/",
-        ),
+        "🎁",
+        "bebe e infantil",
+        "bebes y ninos",
+        "mundo bebe",
+        "mundo ninos",
+        "infantil",
+        "accesorios",
+        "accesorios para ninos",
+        "deportes",
+        "deportes y aire libre",
+        "instrumentos musicales",
+        "libreria y oficina",
+        "libreria y utiles de oficina",
+        "oficina y escolar",
+        "mascotas",
+        "mundo mascotas",
+        "automotriz",
+        "limpieza",
+        "autoliquidables",
+        "promociones",
     ),
 )

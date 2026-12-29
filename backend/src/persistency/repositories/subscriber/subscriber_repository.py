@@ -10,5 +10,10 @@ class SubscriberRepository(BaseRepository[Subscriber]):
         """Saves the chat; one that is already saved stays as it is."""
 
     @abstractmethod
-    async def remove(self, chat_id: int) -> None:
-        """Deletes the chat; one that is not saved is not an error."""
+    async def set_stopped(self, chat_id: int, stopped: bool) -> None:
+        """Remembers whether the chat said /stop, saving the chat when it is new."""
+
+    @abstractmethod
+    async def find_to_tell(self) -> list[Subscriber]:
+        """The chats that get the price drops: they have not said /stop and have no active topic,
+        since a group with topics already gets those offers there."""

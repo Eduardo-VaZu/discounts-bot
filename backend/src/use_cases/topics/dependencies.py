@@ -12,7 +12,6 @@ from src.use_cases.topics.list_topics import ListTopicsHandler
 from src.use_cases.topics.mark_offers_ended import MarkOffersEndedHandler
 from src.use_cases.topics.mark_offers_published import MarkOffersPublishedHandler
 from src.use_cases.topics.record_misses import RecordMissesHandler
-from src.use_cases.topics.report_topics import ReportTopicsHandler
 from src.use_cases.topics.select_topic_offers import SelectTopicOffersHandler
 from src.use_cases.topics.update_topic import UpdateTopicHandler
 
@@ -55,10 +54,6 @@ def record_misses_handler(session: AsyncSession) -> RecordMissesHandler:
 
 def end_offers_handler(session: AsyncSession) -> EndOffersHandler:
     return EndOffersHandler(unit_of_work(session))
-
-
-def report_topics_handler(session: AsyncSession) -> ReportTopicsHandler:
-    return ReportTopicsHandler(unit_of_work(session))
 
 
 def list_open_offers_handler(session: AsyncSession) -> ListOpenOffersHandler:

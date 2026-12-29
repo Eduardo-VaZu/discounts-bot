@@ -349,3 +349,72 @@ async def test_a_published_offer_keeps_the_discount_it_had(session: AsyncSession
     await select(session, product("a", "10"))  # 90% off
 
     assert (await session.exec(sql_select(SentOffer))).one().percent == 90
+
+
+async def select_alone(session: AsyncSession, *products: ScrapedProduct) -> list[str]:
+    """The names that go out at once, each in its own message: delivered, so recorded."""
+    batches = await select_topic_offers_handler(session).handle(
+        SelectTopicOffersCommand(products=products, alone=True)
+    )
+    await mark(session, batches)
+    return [p.name for b in batches for p in b.products]
+
+
+async def test_only_an_exceptional_offer_goes_out_alone(session: AsyncSession) -> None:
+    await create(session, 11, 10, 99)
+
+    got = await select_alone(
+        session,
+        product("error", "19", list_price="4999"),
+        product("edge", "20"),  # 80% off and saves S/ 80
+        product("cheap", "5", list_price="50"),  # 90% off, but it saves only S/ 45
+        product("normal", "21"),  # 79% off
+    )
+
+    assert got == ["Producto error", "Producto edge"]
+
+
+async def test_a_full_topic_still_gets_an_exceptional_offer_but_only_a_few_an_hour(
+    session: AsyncSession,
+) -> None:
+    await create(session, 11, 10, 99)
+    await set_cap(session, 11, 2)
+    digest = await select_batches(session, product("a", "50"), product("b", "51"))
+    for b in digest:
+        prices = [p.model_copy(update={"heading": "t"}) for p in b.prices]
+        await mark_offers_published_handler(session).handle(
+            MarkOffersPublishedCommand(topic_id=b.topic_id, prices=prices)
+        )
+
+    got = await select_alone(session, *(product(f"p{n}", str(n + 1)) for n in range(7)))
+    more = await select_alone(session, product("late", "1"))
+
+    assert got == [f"Producto p{n}" for n in range(5)]
+    assert more == []  # the next digest takes the rest
+
+
+async def test_the_offers_of_a_topic_say_its_name(session: AsyncSession) -> None:
+    created = await create(session, 11)
+
+    [batch] = await select_batches(session, product("a", "10"))
+
+    assert batch.topic_name == created.name
+
+
+async def test_one_store_does_not_fill_a_digest_while_others_have_offers(
+    session: AsyncSession,
+) -> None:
+    await create(session, 11, 10, 99)
+    await set_cap(session, 11, 12)
+    plazavea = [product(f"p{n:02d}", str(n + 1)) for n in range(15)]  # the 15 best discounts
+    oechsle = [
+        product(f"o{n}", str(50 + n)).model_copy(update={"store": "oechsle"}) for n in range(3)
+    ]
+
+    [batch] = await select_batches(session, *plazavea, *oechsle)
+
+    # 8 of the first store, the 3 of the other one, and the place left over is for the next best.
+    assert [p.name for p in batch.products] == [
+        *(f"Producto p{n:02d}" for n in range(9)),
+        *(f"Producto o{n}" for n in range(3)),
+    ]
