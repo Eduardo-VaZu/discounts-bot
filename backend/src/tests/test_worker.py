@@ -31,7 +31,12 @@ from src.notifications import Notifier
 from src.scraping import Reread, StoreScraper
 from src.scraping.stores.vtex import VtexScraper
 from src.use_cases.products import ProductContract
-from src.use_cases.products.sync_products import PriceChange, ScrapedProduct, SyncProductsCommand
+from src.use_cases.products.sync_products import (
+    PriceChange,
+    ScrapedProduct,
+    SyncProductsCommand,
+    SyncResult,
+)
 from src.use_cases.topics.backfill_topic import BackfillTopicCommand
 from src.use_cases.topics.end_offers import EndedBlock, EndedMessage, EndOffersCommand
 from src.use_cases.topics.list_open_offers import ListOpenOffersQuery
@@ -64,7 +69,8 @@ CONTRACT = ProductContract(
     price=Decimal(10),
     list_price=Decimal(100),
 )
-DROP = PriceChange(product=CONTRACT, old_price=Decimal(20))
+DROP = PriceChange(product=CONTRACT, old_price=Decimal(20), sku="1")
+DROPPED = SyncResult(changes=[DROP])
 PRICES = [OfferPrice(store="plazavea", sku="1", price=Decimal(10))]
 OFFERS = TopicOffers(
     topic_id=uuid4(),
@@ -104,8 +110,8 @@ class FakeSync:
     def __init__(self, changes: list[PriceChange]) -> None:
         self._changes = changes
 
-    async def handle(self, _command: SyncProductsCommand) -> list[PriceChange]:
-        return self._changes
+    async def handle(self, _command: SyncProductsCommand) -> SyncResult:
+        return SyncResult(changes=self._changes)
 
 
 class FakeTopicStep:
@@ -744,6 +750,59 @@ async def test_a_round_sends_at_once_only_what_is_exceptional(
     assert [command.alone for command in selected] == [True]
 
 
+async def test_only_an_offer_that_just_appeared_or_dropped_goes_out_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    selected: list[SelectTopicOffersCommand] = []
+    round_with(monkeypatch, selected=selected)
+    old, new, dropped, risen = (
+        SCRAPED.model_copy(update={"sku": sku}) for sku in ("old", "new", "dropped", "risen")
+    )
+    synced = SyncResult(
+        changes=[
+            PriceChange(product=CONTRACT, old_price=Decimal(20), sku="dropped"),
+            PriceChange(product=CONTRACT, old_price=Decimal(5), sku="risen"),
+        ],
+        created=frozenset({("plazavea", "new")}),
+    )
+
+    await worker.publish_batch(
+        RecordingNotifier(), (CHAT,), [old, new, dropped, risen], synced, worker.DropBudget(8)
+    )
+
+    [command] = selected
+    assert list(command.products) == [new, dropped]
+
+
+async def test_a_clearance_already_known_waits_for_the_digest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    round_with(monkeypatch, changes=[])
+    notifier = RecordingNotifier()
+
+    await run_round(notifier, (CHAT,))
+
+    assert notifier.topic_texts == []
+
+
+async def test_the_digest_log_counts_what_telegram_delivered(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level("INFO")
+    round_with(monkeypatch)
+    read = pool()
+    read.add([SCRAPED], [])
+
+    await worker.publish_digests(RecordingNotifier(), (CHAT,), read, NOON)
+    await worker.publish_digests(RecordingNotifier(delivers=False), (CHAT,), read, NOON)
+
+    lines = [r.getMessage() for r in caplog.records if r.name == "worker"]
+    assert [line.split(",")[0] for line in lines] == [
+        "digest: 1 of 1 offers delivered",
+        "digest: 0 of 1 offers delivered",
+    ]
+
+
 async def test_a_round_at_night_publishes_nothing_and_leaves_it_to_the_morning(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1004,7 +1063,7 @@ async def test_a_topic_fill_waits_for_the_batch_that_is_being_published(
     monkeypatch.setattr(worker, "backfill_topic", backfill_topic)
     notifier = GatedNotifier()
     batch = asyncio.create_task(
-        worker.publish_batch(notifier, (CHAT,), [SCRAPED], [DROP], worker.DropBudget(8))
+        worker.publish_batch(notifier, (CHAT,), [SCRAPED], DROPPED, worker.DropBudget(8))
     )
     await notifier.first_send.wait()
     fill = asyncio.create_task(worker.fill_topic(notifier, (CHAT,), CHAT, THREAD))
@@ -1026,7 +1085,7 @@ async def test_a_batch_that_fails_does_not_keep_publishing_locked(
     notifier = RecordingNotifier()
 
     with pytest.raises(RuntimeError):
-        await worker.publish_batch(notifier, (CHAT,), [SCRAPED], [DROP], worker.DropBudget(8))
+        await worker.publish_batch(notifier, (CHAT,), [SCRAPED], DROPPED, worker.DropBudget(8))
     await asyncio.wait_for(worker.fill_topic(notifier, (CHAT,), CHAT, THREAD), timeout=1)
 
     assert notifier.topic_texts == [(CHAT, THREAD, digest_of(CONTRACT))]
@@ -1038,11 +1097,11 @@ class FailsOnce:
     def __init__(self) -> None:
         self.calls = 0
 
-    async def handle(self, _command: SyncProductsCommand) -> list[PriceChange]:
+    async def handle(self, command: SyncProductsCommand) -> SyncResult:
         self.calls += 1
         if self.calls == 1:
             raise RuntimeError("database blinked")
-        return []
+        return SyncResult(changes=[], created=frozenset((p.store, p.sku) for p in command.products))
 
 
 async def test_a_batch_that_fails_costs_that_batch_and_not_the_round(
@@ -1466,7 +1525,7 @@ async def test_a_batch_that_fails_to_publish_does_not_stop_the_publisher(
         _notifier: Notifier,
         _allowed: Sequence[int],
         products: Sequence[ScrapedProduct],
-        _changes: Sequence[PriceChange],
+        _synced: SyncResult,
         _drops: worker.DropBudget,
     ) -> tuple[int, int]:
         calls.append(len(products))
@@ -1480,7 +1539,7 @@ async def test_a_batch_that_fails_to_publish_does_not_stop_the_publisher(
     failed: list[int] = []
     counts = Counter[str]()
     for _ in range(2):
-        pub.submit(worker.PublishBatch([SCRAPED], [], counts, failed))
+        pub.submit(worker.PublishBatch([SCRAPED], SyncResult(changes=[]), counts, failed))
     await asyncio.wait_for(pub.drain(), timeout=1)
     runner.cancel()
 

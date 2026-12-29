@@ -23,7 +23,7 @@ logger = logging.getLogger(__name__)
 GROUP_INTERVAL = 3.5
 PRIVATE_INTERVAL = 1.0
 # A flood ban longer than this is not worth waiting for: the offer stays unrecorded and the next
-# round selects it again.
+# digest may take it.
 MAX_FLOOD_WAIT = 60
 # What Telegram answers to an edit that has nothing left to do.
 NOTHING_TO_EDIT = ("message to edit not found", "message is not modified")

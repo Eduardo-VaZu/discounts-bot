@@ -110,9 +110,9 @@ async def test_the_statements_of_a_sync_do_not_grow_with_the_changed_products(
 
 
 async def test_a_new_product_is_saved_with_no_change(session: AsyncSession) -> None:
-    changes = await sync_products_handler(session).handle(SyncProductsCommand([scraped("100")]))
+    synced = await sync_products_handler(session).handle(SyncProductsCommand([scraped("100")]))
 
-    assert changes == []
+    assert synced.changes == []
     assert len(await search_products_handler(session).handle(SearchProductsQuery("televisor"))) == 1
 
 
@@ -120,9 +120,9 @@ async def test_a_new_price_is_a_change(session: AsyncSession) -> None:
     handler = sync_products_handler(session)
     await handler.handle(SyncProductsCommand([scraped("100")]))
 
-    changes = await handler.handle(SyncProductsCommand([scraped("90")]))
+    synced = await handler.handle(SyncProductsCommand([scraped("90")]))
 
-    assert [(c.old_price, c.product.price) for c in changes] == [(Decimal(100), Decimal(90))]
+    assert [(c.old_price, c.product.price) for c in synced.changes] == [(Decimal(100), Decimal(90))]
 
 
 async def test_a_new_cart_link_replaces_the_saved_one(session: AsyncSession) -> None:
@@ -139,7 +139,20 @@ async def test_the_same_price_is_no_change(session: AsyncSession) -> None:
     handler = sync_products_handler(session)
     await handler.handle(SyncProductsCommand([scraped("100")]))
 
-    assert await handler.handle(SyncProductsCommand([scraped("100.00")])) == []
+    synced = await handler.handle(SyncProductsCommand([scraped("100.00")]))
+
+    assert synced.changes == []
+
+
+async def test_only_a_product_never_seen_before_is_created(session: AsyncSession) -> None:
+    handler = sync_products_handler(session)
+    old, new = scraped("100", name="Viejo"), scraped("100", name="Nuevo")
+    first = await handler.handle(SyncProductsCommand([old]))
+
+    second = await handler.handle(SyncProductsCommand([old, new]))
+
+    assert first.created == {(old.store, old.sku)}
+    assert second.created == {(new.store, new.sku)}
 
 
 async def test_search_matches_part_of_the_name_ignoring_case(session: AsyncSession) -> None:
@@ -269,7 +282,8 @@ async def test_an_empty_category_reads_the_offers_of_every_category(session: Asy
 
 async def test_a_price_below_every_price_seen_is_a_record_low(session: AsyncSession) -> None:
     async def sync(price: str) -> list[PriceChange]:
-        return await sync_products_handler(session).handle(SyncProductsCommand([scraped(price)]))
+        synced = await sync_products_handler(session).handle(SyncProductsCommand([scraped(price)]))
+        return synced.changes
 
     assert await sync("100") == []  # first sight: no history, so no record
     [dropped] = await sync("80")
@@ -449,9 +463,9 @@ async def test_only_the_changed_products_of_a_batch_move_updated_at(session: Asy
     batch = named(60)
     batch[0] = scraped("90", name="p0")
 
-    changes = await sync_products_handler(session).handle(SyncProductsCommand(batch))
+    synced = await sync_products_handler(session).handle(SyncProductsCommand(batch))
 
-    assert [c.sku for c in changes] == ["p0"]
+    assert [c.sku for c in synced.changes] == ["p0"]
     assert await updated_at_of(session, "p0") > before["p0"]
     assert await updated_at_of(session, "p1") == before["p1"]
 

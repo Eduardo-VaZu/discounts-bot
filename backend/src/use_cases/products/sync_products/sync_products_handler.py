@@ -6,7 +6,11 @@ from src.persistency.models import Product
 from src.persistency.transactions import Repositories, UnitOfWork
 from src.use_cases.products.product_mapper import to_product_contract
 from src.use_cases.products.sync_products.sync_products_command import SyncProductsCommand
-from src.use_cases.products.sync_products.sync_products_contract import PriceChange, ScrapedProduct
+from src.use_cases.products.sync_products.sync_products_contract import (
+    PriceChange,
+    ScrapedProduct,
+    SyncResult,
+)
 from src.use_cases.shared import Handler
 
 # Skus per query: far under the driver's limit of bound parameters.
@@ -39,16 +43,17 @@ def is_unchanged(product: Product, scraped: ScrapedProduct, lowest_price: Decima
     )
 
 
-class SyncProductsHandler(Handler[SyncProductsCommand, list[PriceChange]]):
-    """Saves what the stores show now; returns the products whose price moved."""
+class SyncProductsHandler(Handler[SyncProductsCommand, SyncResult]):
+    """Saves what the stores show now; returns the products whose price moved and the new ones."""
 
     def __init__(self, unit_of_work: UnitOfWork) -> None:
         self._unit_of_work = unit_of_work
 
-    async def handle(self, message: SyncProductsCommand) -> list[PriceChange]:
-        async def work(repositories: Repositories) -> list[PriceChange]:
+    async def handle(self, message: SyncProductsCommand) -> SyncResult:
+        async def work(repositories: Repositories) -> SyncResult:
             now = datetime.now(UTC)
             changes: list[PriceChange] = []
+            created_keys: set[tuple[str, str]] = set()
             to_save: list[Product] = []
             # One query per chunk of skus, not one per product: a department has thousands.
             saved: dict[tuple[str, str], Product] = {}
@@ -65,6 +70,7 @@ class SyncProductsHandler(Handler[SyncProductsCommand, list[PriceChange]]):
                     )
                     saved[(scraped.store, scraped.sku)] = created
                     to_save.append(created)
+                    created_keys.add((scraped.store, scraped.sku))
                     continue
                 old_price = product.price
                 # A row from before the column knows only its last price.
@@ -96,6 +102,6 @@ class SyncProductsHandler(Handler[SyncProductsCommand, list[PriceChange]]):
                     )
             # One flush for the whole batch, not one round trip per product.
             await repositories.products.save_all(to_save)
-            return changes
+            return SyncResult(changes=changes, created=frozenset(created_keys))
 
         return await self._unit_of_work.execute(work)

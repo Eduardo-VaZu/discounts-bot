@@ -413,7 +413,8 @@ through the `Notifier`: `TelegramNotifierAdapter` to every subscribed chat with 
 
 The rounds put what they read in the worker's `OfferPool`; each hour `publish_digests` picks the best
 of it for every topic (`select_topic_offers`) and sends one message per topic, grouped by store. Only
-what `is_exceptional` says goes out at once, as its own message.
+what `is_exceptional` says, and only if the batch just found it or its price just dropped
+(`SyncResult.just_offered`), goes out at once, as its own message.
 
 ### Scraper traps
 

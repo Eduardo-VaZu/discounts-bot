@@ -30,3 +30,18 @@ class PriceChange(BaseModel):
     # Which product the change is of, to find it again in a batch.
     sku: str = ""
     record_low: bool = False
+
+
+class SyncResult(BaseModel):
+    """What saving a batch found out about its products."""
+
+    # The products whose price moved.
+    changes: list[PriceChange]
+    # The (store, sku) of the products seen for the first time.
+    created: frozenset[tuple[str, str]] = frozenset()
+
+    def just_offered(self) -> frozenset[tuple[str, str]]:
+        """The products that are new or cost less than before: what no earlier batch showed."""
+        return self.created | {
+            (c.product.store, c.sku) for c in self.changes if c.product.price < c.old_price
+        }

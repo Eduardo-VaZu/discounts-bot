@@ -21,8 +21,9 @@ of a forum group: one digest per topic every hour, from 8:00 to 23:00 in Lima, g
 | `/start`, `/stop` | Start or stop the price-drop alerts |
 
 A digest holds the best 20 offers of its topic among all the stores, up to 8 of each while others
-have some. An exceptional offer (80% off or more that saves at least S/ 50) does not wait: it goes
-out in its own message, up to 5 an hour per topic. An offer that saves under S/ 3 is not published.
+have some. An exceptional offer (80% off or more that saves at least S/ 50) that is new or just
+dropped does not wait: it goes out in its own message, up to 5 an hour per topic. An offer that
+saves under S/ 3, a software license or a vitamin or supplement is not published.
 `/tema base` creates the topics by rubro, and run again it brings their rules up to date.
 
 A group with topics gets no price-drop alerts apart, since its topics already show those offers.

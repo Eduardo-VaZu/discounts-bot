@@ -48,7 +48,12 @@ from src.use_cases.products.dependencies import (
 from src.use_cases.products.list_categories import ListCategoriesQuery
 from src.use_cases.products.search_discounted_products import SearchDiscountedProductsQuery
 from src.use_cases.products.search_products import SearchProductsQuery
-from src.use_cases.products.sync_products import PriceChange, ScrapedProduct, SyncProductsCommand
+from src.use_cases.products.sync_products import (
+    PriceChange,
+    ScrapedProduct,
+    SyncProductsCommand,
+    SyncResult,
+)
 from src.use_cases.subscribers.dependencies import (
     list_subscribers_handler,
     subscribe_chat_handler,
@@ -212,7 +217,7 @@ class PublishBatch:
     round and `failed` the batches of that round that failed: both are the round's, shared."""
 
     products: list[ScrapedProduct]
-    changes: list[PriceChange]
+    synced: SyncResult
     store: Counter[str]
     failed: list[int]
 
@@ -238,8 +243,8 @@ async def publish_topic_offers(
 ) -> tuple[int, int]:
     """Sends each offer to its topic as its own message and records each one as soon as Telegram
     delivers it, so a restart in the middle of the batch loses no sent offer and the next round
-    does not send it again. A refused send leaves the offer unrecorded, so the next round selects
-    it again; after REFUSALS_BEFORE_SKIP in a row the rest of the batch is left out. A chat off the
+    does not send it again. A refused send leaves the offer unrecorded, so the next digest may
+    take it; after REFUSALS_BEFORE_SKIP in a row the rest of the batch is left out. A chat off the
     allowed list gets nothing and nothing is recorded. Gives how many were sent and refused."""
     if allowed and offers.chat_id not in allowed:
         return 0, 0
@@ -289,11 +294,13 @@ def seconds_to_next_hour(now: datetime) -> float:
 
 async def publish_digest(
     notifier: Notifier, allowed: Sequence[int], offers: TopicOffers, at: datetime
-) -> None:
+) -> int:
     """Sends the offers of a topic in one message, grouped by store, and records them once Telegram
-    delivers it. A refused digest records nothing, so the next one selects its offers again."""
+    delivers it. A refused digest records nothing, so the next one selects its offers again.
+    Gives how many offers were delivered."""
     if allowed and offers.chat_id not in allowed:
-        return
+        return 0
+    delivered_count = 0
     deals = zip(offers.products, offers.prices, strict=True)
     for deal in batched(deals, DIGEST_OFFERS, strict=False):
         # They come by discount: the store of the best offer goes first.
@@ -305,7 +312,8 @@ async def publish_digest(
             offers.chat_id, offers.thread_id, digest_text(heading, lines)
         )
         if message_id is None:
-            return
+            break
+        delivered_count += len(grouped)
         delivered = [
             price.model_copy(
                 update={
@@ -321,6 +329,7 @@ async def publish_digest(
             await mark_offers_published_handler(session).handle(
                 MarkOffersPublishedCommand(topic_id=offers.topic_id, prices=delivered)
             )
+    return delivered_count
 
 
 async def publish_digests(
@@ -333,10 +342,12 @@ async def publish_digests(
             selected = await select_topic_offers_handler(session).handle(
                 SelectTopicOffersCommand(products, record_lows=pool.record_lows())
             )
+        delivered = 0
         for offers in selected:
-            await publish_digest(notifier, allowed, offers, at)
+            delivered += await publish_digest(notifier, allowed, offers, at)
     logger.info(
-        "digest: %d offers in %d topics, out of %d read",
+        "digest: %d of %d offers delivered, %d topics, out of %d read",
+        delivered,
         sum(len(offers.products) for offers in selected),
         len(selected),
         len(products),
@@ -405,9 +416,9 @@ async def end_offers(notifier: Notifier, allowed: Sequence[int], command: EndOff
                 )
 
 
-async def save_batch(products: Sequence[ScrapedProduct]) -> list[PriceChange]:
+async def save_batch(products: Sequence[ScrapedProduct]) -> SyncResult:
     """What a round does with each batch it reads, a walked one or a re-read one: it is saved, and
-    the price changes are what its messages are made of."""
+    the price changes and the new products are what its messages are made of."""
     async with AsyncSession(get_engine(), expire_on_commit=False) as session:
         return await sync_products_handler(session).handle(SyncProductsCommand(products))
 
@@ -416,19 +427,19 @@ async def publish_batch(
     notifier: Notifier,
     allowed: Sequence[int],
     products: Sequence[ScrapedProduct],
-    changes: Sequence[PriceChange],
+    synced: SyncResult,
     drops: DropBudget,
 ) -> tuple[int, int]:
     """The messages of a saved batch: its price drops and its exceptional offers go out, and a
     price that went back up ends offers. The other offers wait for the digest of the hour. Gives
     how many offers were sent and refused."""
     # It goes before the topics: the price change is saved and never detected again.
-    await tell_drops(notifier, changes, drops)
+    await tell_drops(notifier, synced.changes, drops)
     sent = refused = 0
     if is_open(lima_now()):
-        sent, refused = await publish_exceptional(notifier, allowed, products, changes)
+        sent, refused = await publish_exceptional(notifier, allowed, products, synced)
     # A price that went back up ends the offers published at the lower one.
-    rises = [(c.product.store, c.sku) for c in changes if c.product.price > c.old_price]
+    rises = [(c.product.store, c.sku) for c in synced.changes if c.product.price > c.old_price]
     if rises:
         await end_offers(notifier, allowed, EndOffersCommand(keys=rises))
     return sent, refused
@@ -438,16 +449,21 @@ async def publish_exceptional(
     notifier: Notifier,
     allowed: Sequence[int],
     products: Sequence[ScrapedProduct],
-    changes: Sequence[PriceChange],
+    synced: SyncResult,
 ) -> tuple[int, int]:
-    """The offers that cannot wait for a digest, each as its own message."""
+    """The offers that cannot wait for a digest, each as its own message. Only the ones that just
+    appeared: an old clearance would use up the hour's places of a price error."""
+    offered = synced.just_offered()
+    products = [p for p in products if (p.store, p.sku) in offered]
+    if not products:
+        return 0, 0
     async with PUBLISHING:
         async with AsyncSession(get_engine(), expire_on_commit=False) as session:
             topic_offers = await select_topic_offers_handler(session).handle(
                 SelectTopicOffersCommand(
                     products,
                     record_lows=frozenset(
-                        (c.product.store, c.sku) for c in changes if c.record_low
+                        (c.product.store, c.sku) for c in synced.changes if c.record_low
                     ),
                     alone=True,
                 )
@@ -465,7 +481,7 @@ class Publisher:
     loops of the stores go on reading: a round ends when its batches are saved, not when its
     messages are delivered. The offers are chosen when their batch's turn comes, so a batch of an
     earlier round never makes a later one repeat an offer. What is queued is lost in a restart;
-    the next round reads those products again and selects the offers not yet delivered."""
+    the next round reads those products again and the digest takes the undelivered offers."""
 
     def __init__(
         self, notifier: Notifier, allowed: Sequence[int], drops: DropBudget, pool: OfferPool
@@ -478,7 +494,7 @@ class Publisher:
 
     def submit(self, job: PublishBatch | FinishRound) -> None:
         if isinstance(job, PublishBatch):  # at once: a digest does not wait for the queue
-            self._pool.add(job.products, job.changes)
+            self._pool.add(job.products, job.synced.changes)
         self._jobs.put_nowait(job)
 
     async def drain(self) -> None:
@@ -499,10 +515,10 @@ class Publisher:
 
     async def _publish(self, job: PublishBatch) -> None:
         """One batch that fails (Telegram down, a bad offer) costs that batch's messages: the next
-        round selects the offers not yet delivered again, and the rest goes on."""
+        digest may take its offers, and the rest goes on."""
         try:
             sent, refused = await publish_batch(
-                self._notifier, self._allowed, job.products, job.changes, self._drops
+                self._notifier, self._allowed, job.products, job.synced, self._drops
             )
         except Exception:
             job.failed.append(len(job.products))
@@ -543,15 +559,15 @@ async def scrape_round(stores: Sequence[StoreScraper], publisher: Publisher) -> 
         """One batch that fails (a database blink, a bad product) costs that batch: the products
         the next round reads again are saved then, and the rest of this round goes on."""
         try:
-            changes = await save_batch(products)
+            synced = await save_batch(products)
         except Exception:
             failed.append(len(products))
             logger.exception("a batch of %d products failed, going on", len(products))
             return
         store = totals.setdefault(products[0].store, Counter())
         store["products"] += len(products)
-        store["changes"] += len(changes)
-        publisher.submit(PublishBatch(products, changes, store, failed))
+        store["changes"] += len(synced.changes)
+        publisher.submit(PublishBatch(products, synced, store, failed))
 
     async with new_http_client() as http:
         read: set[tuple[str, str]] = set()
