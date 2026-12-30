@@ -9,6 +9,8 @@ def to_topic_contract(topic: Topic) -> TopicContract:
         name=topic.name,
         min_percent=topic.min_percent,
         max_percent=topic.max_percent,
+        above_price=topic.above_price,
+        max_price=topic.max_price,
         categories=list(topic.categories),
         enabled=topic.enabled,
     )

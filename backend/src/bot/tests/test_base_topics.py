@@ -23,7 +23,7 @@ def test_the_words_are_lowercase_because_the_matcher_lowercases_the_category() -
         assert all(word == word.lower() for word in base.categories)
 
 
-def product(category: str, price: str) -> ScrapedProduct:
+def product(category: str, price: str, list_price: str = "100") -> ScrapedProduct:
     return ScrapedProduct(
         store="plazavea",
         sku="1",
@@ -31,7 +31,7 @@ def product(category: str, price: str) -> ScrapedProduct:
         category=category,
         url="https://x",
         price=Decimal(price),
-        list_price=Decimal("100"),
+        list_price=Decimal(list_price),
     )
 
 
@@ -47,6 +47,8 @@ def takers(offer: ScrapedProduct) -> list[str]:
                 min_percent=b.min_percent,
                 max_percent=b.max_percent,
                 categories=list(b.categories),
+                above_price=b.above_price,
+                max_price=b.max_price,
             ),
             offer,
         )
@@ -61,6 +63,18 @@ def test_a_deep_offer_goes_to_remates_and_a_normal_one_to_its_rubro() -> None:
     assert takers(product("Abarrotes/Arroz", "60")) == ["COMIDA & SUPER"]
     assert takers(product("Mascotas/Perros", "60")) == ["OTROS & VARIOS"]
     assert takers(product("Muebles/Sofás", "60")) == ["HOGAR & ELECTRO"]
+
+
+def test_the_cheapest_offers_go_to_the_topic_of_their_price_and_to_no_other() -> None:
+    for price, list_price, name in (
+        ("0.90", "100", "TODO A S/ 1"),
+        ("1", "4", "TODO A S/ 1"),
+        ("1.01", "100", "DE S/ 1 A S/ 5"),
+        ("5", "10", "DE S/ 1 A S/ 5"),
+        ("5.01", "100", "ERRORES & REMATES"),
+        ("5.01", "10", "COMIDA & SUPER"),
+    ):
+        assert takers(product("Abarrotes/Arroz", price, list_price)) == [name], price
 
 
 def test_a_word_that_is_also_in_a_subcategory_does_not_pull_the_offer_into_two_topics() -> None:

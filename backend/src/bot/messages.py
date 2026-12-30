@@ -108,7 +108,17 @@ def topic_failed_text(reason: str) -> str:
 def topic_line(topic: TopicContract) -> str:
     words = ", ".join(topic.categories) or "todas las categorías"
     state = "activo" if topic.enabled else "pausado"
-    return f"{topic.thread_id} · {topic.name} · {words} · {state}"
+    return " · ".join([str(topic.thread_id), topic.name, words, *price_range(topic), state])
+
+
+def price_range(topic: TopicContract) -> list[str]:
+    """Nothing when the topic takes any price."""
+    parts: list[str] = []
+    if topic.above_price:
+        parts.append(f"más de S/ {topic.above_price.normalize():f}")
+    if topic.max_price is not None:
+        parts.append(f"hasta S/ {topic.max_price.normalize():f}")
+    return [" y ".join(parts)] if parts else []
 
 
 def topic_saved_text(topic: TopicContract) -> str:

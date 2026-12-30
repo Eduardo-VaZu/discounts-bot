@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from src.bot.messages import TELEGRAM_TEXT_LIMIT, split_text, topic_saved_text, topics_text
 from src.use_cases.topics import TopicContract
 
@@ -12,6 +14,17 @@ def topic(thread_id: int, categories: list[str], enabled: bool = True) -> TopicC
         categories=categories,
         enabled=enabled,
     )
+
+
+def test_a_topic_line_shows_its_price_range_only_when_it_has_one() -> None:
+    def line(above: str, up_to: str | None) -> str:
+        prices = {"above_price": Decimal(above), "max_price": up_to and Decimal(up_to)}
+        return topics_text([topic(45, []).model_copy(update=prices)])
+
+    assert "S/" not in line("0", None)
+    assert " · hasta S/ 1 · " in line("0.00", "1.00")
+    assert " · más de S/ 1 y hasta S/ 5 · " in line("1.00", "5.00")
+    assert " · más de S/ 5 · " in line("5.00", None)
 
 
 def test_a_topic_line_shows_its_thread_name_words_and_state() -> None:

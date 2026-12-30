@@ -131,6 +131,54 @@ async def test_updating_a_topic_changes_only_what_is_given(session: AsyncSession
     assert updated.enabled
 
 
+async def test_a_topic_keeps_its_price_range_until_it_is_given_another(
+    session: AsyncSession,
+) -> None:
+    plain = await create(session, 11)
+    assert (plain.above_price, plain.max_price) == (Decimal(0), None)  # any price
+
+    async def update_with(command: UpdateTopicCommand) -> tuple[Decimal, Decimal | None]:
+        updated = await update_topic_handler(session).handle(command)
+        assert updated is not None
+        return updated.above_price, updated.max_price
+
+    priced = UpdateTopicCommand(
+        chat_id=CHAT, thread_id=11, above_price=Decimal(1), max_price=Decimal(5)
+    )
+    assert await update_with(priced) == (Decimal(1), Decimal(5))
+    renamed = UpdateTopicCommand(chat_id=CHAT, thread_id=11, name="otro")
+    assert await update_with(renamed) == (Decimal(1), Decimal(5))
+
+
+async def test_an_offer_goes_only_to_the_topic_of_its_price(session: AsyncSession) -> None:
+    for thread, above, up_to in ((11, 0, 1), (12, 1, 5), (13, 5, None)):
+        await create_topic_handler(session).handle(
+            CreateTopicCommand(
+                chat_id=CHAT,
+                thread_id=thread,
+                name="t",
+                min_percent=1,
+                max_percent=99,
+                above_price=Decimal(above),
+                max_price=None if up_to is None else Decimal(up_to),
+            )
+        )
+
+    got = await select(session, product("a", "1"), product("b", "1.01"), product("c", "5.01"))
+
+    assert got == {11: ["Producto a"], 12: ["Producto b"], 13: ["Producto c"]}
+
+
+async def test_a_price_range_that_holds_no_price_is_refused_by_the_database(
+    session: AsyncSession,
+) -> None:
+    await create(session, 11)
+
+    with pytest.raises(IntegrityError):
+        await session.exec(update(Topic).values(above_price=5, max_price=5))
+    await session.rollback()
+
+
 async def test_updating_an_unknown_topic_finds_nothing(session: AsyncSession) -> None:
     command = UpdateTopicCommand(chat_id=CHAT, thread_id=404, enabled=False)
 

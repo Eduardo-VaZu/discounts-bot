@@ -1,3 +1,4 @@
+from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock, call
 
 import pytest
@@ -342,6 +343,8 @@ async def test_base_makes_every_base_topic_with_its_rules() -> None:
                 min_percent=b.min_percent,
                 max_percent=b.max_percent,
                 categories=b.categories,
+                above_price=b.above_price,
+                max_price=b.max_price,
             )
         )
         for n, b in enumerate(BASE_TOPICS)
@@ -358,6 +361,8 @@ def as_saved(base: BaseTopic) -> TopicContract:
             "min_percent": base.min_percent,
             "max_percent": base.max_percent,
             "categories": list(base.categories),
+            "above_price": base.above_price,
+            "max_price": base.max_price,
         }
     )
 
@@ -399,9 +404,23 @@ async def test_base_brings_the_rules_of_an_older_base_topic_up_to_date() -> None
             min_percent=BASE_TOPICS[1].min_percent,
             max_percent=BASE_TOPICS[1].max_percent,
             categories=BASE_TOPICS[1].categories,
+            above_price=BASE_TOPICS[1].above_price,
+            max_price=BASE_TOPICS[1].max_price,
         )
     )
     assert f.answer == "Los temas base ya estaban en este grupo; 1 actualizado."
+
+
+async def test_base_gives_the_price_range_to_a_topic_from_before_it() -> None:
+    f = Fixture("base")
+    old = as_saved(BASE_TOPICS[0]).model_copy(update={"above_price": Decimal(0)})
+    f.list_topics.return_value = [old, *(as_saved(b) for b in BASE_TOPICS[1:])]
+
+    await f.run()
+
+    command = f.update_topic.await_args_list[0].args[0]
+    assert (command.above_price, command.max_price) == (Decimal(5), None)
+    f.bot.create_forum_topic.assert_not_called()
 
 
 async def test_base_takes_back_the_telegram_topic_when_its_rules_fail_to_save() -> None:

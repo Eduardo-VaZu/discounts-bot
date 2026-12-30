@@ -25,12 +25,16 @@ MIN_SAVING = Decimal(3)
 
 def topic_takes(topic: Topic, product: ScrapedProduct) -> bool:
     """Whether the product is an offer of this topic: its whole discount, the one the bot
-    shows, is in the topic's range, it saves more than cents, and its category holds one of the
-    topic's words. Software licenses, whatever category their seller filed them under, and
-    supplements are in no topic."""
+    shows, and its price are in the topic's ranges, it saves more than cents, and its category
+    holds one of the topic's words. Software licenses, whatever category their seller filed them
+    under, and supplements are in no topic."""
     if product.list_price - product.price < MIN_SAVING:
         return False
     if not topic.min_percent <= percent_off(product.list_price, product.price) <= topic.max_percent:
+        return False
+    if product.price <= topic.above_price:
+        return False
+    if topic.max_price is not None and product.price > topic.max_price:
         return False
     category = fold(product.category)
     if category.rsplit("/", 1)[-1].strip() == SOFTWARE or LICENSE_NAME.search(product.name):

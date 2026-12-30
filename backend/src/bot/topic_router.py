@@ -138,8 +138,8 @@ async def make_base(
         (t.thread_id, b)
         for b in BASE_TOPICS
         if (t := have.get(b.name)) is not None
-        and (t.min_percent, t.max_percent, tuple(t.categories))
-        != (b.min_percent, b.max_percent, b.categories)
+        and (t.min_percent, t.max_percent, tuple(t.categories), t.above_price, t.max_price)
+        != (b.min_percent, b.max_percent, b.categories, b.above_price, b.max_price)
     ]
     for thread_id, b in outdated:
         await update_topic(
@@ -149,6 +149,8 @@ async def make_base(
                 min_percent=b.min_percent,
                 max_percent=b.max_percent,
                 categories=b.categories,
+                above_price=b.above_price,
+                max_price=b.max_price,
             )
         )
     missing = [b for b in BASE_TOPICS if b.name not in have]
@@ -164,6 +166,8 @@ async def make_base(
                 min_percent=b.min_percent,
                 max_percent=b.max_percent,
                 categories=b.categories,
+                above_price=b.above_price,
+                max_price=b.max_price,
             ),
         )
         for b in missing

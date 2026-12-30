@@ -26,6 +26,10 @@ class UpdateTopicHandler(Handler[UpdateTopicCommand, TopicContract | None]):
                 topic.max_percent = message.max_percent
             if message.categories is not None:
                 topic.categories = list(message.categories)
+            if message.above_price is not None:
+                topic.above_price = message.above_price
+            if message.max_price is not None:
+                topic.max_price = message.max_price
             if message.enabled is not None:
                 topic.enabled = message.enabled
             return to_topic_contract(await repositories.topics.save(topic))

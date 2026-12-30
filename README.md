@@ -23,7 +23,8 @@ of a forum group, one message per offer as soon as its store is read.
 A topic publishes up to 20 offers an hour, the biggest discounts of each batch first, and every hour
 a report with how many it published and its 5 best. An offer that saves under S/ 3, a software
 license or a vitamin or supplement is not published.
-`/tema base` creates the topics by rubro, and run again it brings their rules up to date.
+`/tema base` creates the topics by rubro, one for the offers up to S/ 1 and one for those over S/ 1
+and up to S/ 5, which are then in no other base topic; run again it brings their rules up to date.
 
 A group with topics gets no price-drop alerts apart, since its topics already show those offers.
 A chat that says `/stop` stays out until it says `/start`, also after a restart.

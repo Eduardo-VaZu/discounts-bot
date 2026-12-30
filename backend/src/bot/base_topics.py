@@ -1,9 +1,15 @@
-"""The topics `/tema base` creates in a forum group, one per rubro of the catalog. Every word is a
-whole department (it ends in a slash), written as its store writes it but with no accents, and is
-in one rubro only, so an offer never lands in two. Oechsle's "Supermercado" also holds cleaning,
-personal care and car products, so its parts are listed one by one."""
+"""The topics `/tema base` creates in a forum group: one per rubro of the catalog, one for the
+deepest discounts and two for the lowest prices. Every word is a whole department (it ends in a
+slash), written as its store writes it but with no accents, and is in one rubro only, so an offer
+never lands in two. Oechsle's "Supermercado" also holds cleaning, personal care and car products,
+so its parts are listed one by one."""
 
 from dataclasses import dataclass
+from decimal import Decimal
+
+# In soles. The offers up to these prices go to the topic of their price, whatever their discount
+# and category, and every other topic starts over the last one.
+ONE_SOL, FIVE_SOLES = Decimal(1), Decimal(5)
 
 
 @dataclass(frozen=True)
@@ -13,6 +19,9 @@ class BaseTopic:
     max_percent: int
     # Empty: every category.
     categories: tuple[str, ...]
+    # Over the first and up to the second; None: no limit.
+    above_price: Decimal = FIVE_SOLES
+    max_price: Decimal | None = None
 
 
 # The deepest discounts go to their own topic and the rubros take the rest, so an offer lands in
@@ -26,6 +35,8 @@ def rubro(name: str, *departments: str) -> BaseTopic:
 
 BASE_TOPICS = (
     BaseTopic("ERRORES & REMATES", REMATES_FROM, 99, ()),
+    BaseTopic("TODO A S/ 1", 10, 99, (), above_price=Decimal(0), max_price=ONE_SOL),
+    BaseTopic("DE S/ 1 A S/ 5", 10, 99, (), above_price=ONE_SOL, max_price=FIVE_SOLES),
     rubro(
         "TECNOLOGÍA & GAMING",
         "tecnologia",

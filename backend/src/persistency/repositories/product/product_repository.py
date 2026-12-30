@@ -1,5 +1,6 @@
 from abc import abstractmethod
 from collections.abc import Sequence
+from decimal import Decimal
 
 from src.persistency.models import Product
 from src.persistency.repositories.base_repository import BaseRepository
@@ -23,13 +24,19 @@ class ProductRepository(BaseRepository[Product]):
 
     @abstractmethod
     async def find_discounted_between(
-        self, min_percent: int, max_percent: int, words: Sequence[str], limit: int
+        self,
+        min_percent: int,
+        max_percent: int,
+        words: Sequence[str],
+        limit: int,
+        above_price: Decimal = Decimal(0),
+        max_price: Decimal | None = None,
     ) -> list[Product]:
         """The biggest discounts first, among the products with a category whose discount is
-        within a point of the range and whose category holds any of the words (any when there
-        are none), read as the topics do: no accents, and "word/" is a whole department. A point
-        of margin: SQL and Python round a half differently, so the caller rounds and decides the
-        edges."""
+        within a point of the range, whose price is over `above_price` and up to `max_price`, and
+        whose category holds any of the words (any when there are none), read as the topics do: no
+        accents, and "word/" is a whole department. A point of margin: SQL and Python round a half
+        differently, so the caller rounds and decides the edges."""
 
     @abstractmethod
     async def count_offers_by_department(self) -> list[tuple[str, int]]:

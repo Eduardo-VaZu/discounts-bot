@@ -24,7 +24,12 @@ class BackfillTopicHandler(Handler[BackfillTopicCommand, TopicOffers | None]):
             if topic is None or not topic.enabled:
                 return None
             saved = await repositories.products.find_discounted_between(
-                topic.min_percent, topic.max_percent, topic.categories, BACKFILL_CANDIDATES
+                topic.min_percent,
+                topic.max_percent,
+                topic.categories,
+                BACKFILL_CANDIDATES,
+                above_price=topic.above_price,
+                max_price=topic.max_price,
             )
             products = [ScrapedProduct.model_validate(p, from_attributes=True) for p in saved]
             return await select_for_topic(repositories, topic, products)

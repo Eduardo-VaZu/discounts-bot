@@ -1,5 +1,6 @@
 from collections.abc import Sequence
 from datetime import timedelta
+from decimal import Decimal
 
 from sqlalchemy import ColumnElement, or_
 from sqlmodel import col, func, select
@@ -70,7 +71,13 @@ class ProductRepositoryAdapter(BaseRepositoryAdapter[Product], ProductRepository
         return list((await self._session.exec(statement)).all())
 
     async def find_discounted_between(
-        self, min_percent: int, max_percent: int, words: Sequence[str], limit: int
+        self,
+        min_percent: int,
+        max_percent: int,
+        words: Sequence[str],
+        limit: int,
+        above_price: Decimal = Decimal(0),
+        max_price: Decimal | None = None,
     ) -> list[Product]:
         percentage = (col(Product.list_price) - col(Product.price)) / col(Product.list_price) * 100
         conditions: list[ColumnElement[bool]] = [
@@ -79,7 +86,10 @@ class ProductRepositoryAdapter(BaseRepositoryAdapter[Product], ProductRepository
             fresh(),
             percentage >= min_percent - 1,
             percentage <= max_percent + 1,
+            col(Product.price) > above_price,
         ]
+        if max_price is not None:
+            conditions.append(col(Product.price) <= max_price)
         if words:
             conditions.append(or_(*(category_has(w) for w in words)))
         statement = select(Product).where(*conditions).order_by(percentage.desc()).limit(limit)

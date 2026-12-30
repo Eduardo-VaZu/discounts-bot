@@ -120,3 +120,12 @@ def test_an_offer_that_saves_only_cents_is_in_no_topic() -> None:
 
     assert not topic_takes(topic(1, 99), candy)  # 75% off, but it saves S/ 2.99
     assert topic_takes(topic(1, 99), candy.model_copy(update={"list_price": Decimal("4")}))
+
+
+def test_the_price_range_leaves_out_its_low_edge_and_takes_its_high_one() -> None:
+    cheap = topic(1, 99)
+    cheap.above_price, cheap.max_price = Decimal(1), Decimal(5)
+
+    taken = [p for p in ("0.90", "1", "1.01", "5", "5.01") if topic_takes(cheap, product(p))]
+
+    assert taken == ["1.01", "5"]

@@ -188,6 +188,18 @@ async def test_the_shortlist_reads_the_words_as_the_matcher_does(session: AsyncS
     assert sorted(await backfill(session) or []) == ["Producto accents", "Producto department"]
 
 
+async def test_the_shortlist_keeps_to_the_price_range_of_the_topic(session: AsyncSession) -> None:
+    # The biggest discounts come first: with no price filter they would fill the shortlist.
+    for sku, price in (("one", "1"), ("two", "2"), ("five", "5"), ("six", "6")):
+        await save_product(session, sku, price)
+
+    found = await ProductRepositoryAdapter(session).find_discounted_between(
+        1, 99, [], 10, above_price=Decimal(1), max_price=Decimal(5)
+    )
+
+    assert [p.sku for p in found] == ["two", "five"]
+
+
 async def test_a_topic_with_no_words_skips_a_product_with_no_category(
     session: AsyncSession,
 ) -> None:

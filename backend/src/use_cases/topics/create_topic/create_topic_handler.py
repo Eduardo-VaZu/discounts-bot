@@ -21,6 +21,8 @@ class CreateTopicHandler(Handler[CreateTopicCommand, TopicContract]):
                 min_percent=message.min_percent,
                 max_percent=message.max_percent,
                 categories=list(message.categories),
+                above_price=message.above_price,
+                max_price=message.max_price,
             )
             return to_topic_contract(await repositories.topics.save(topic))
 
