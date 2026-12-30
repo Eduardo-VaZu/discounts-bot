@@ -102,12 +102,26 @@ async def test_a_new_topic_is_not_filled_with_the_same_product_twice(
     assert len(offers.products) == 1
 
 
-async def test_two_products_of_one_store_with_one_name_are_both_shown(
+async def test_a_store_that_lists_a_product_under_two_skus_shows_it_once(
     session: AsyncSession,
 ) -> None:
-    # Tottus gives one name to many models of a shoe.
-    first = offer("tottus", "10", "Zapatilla", sku="1")
-    second = offer("tottus", "10", "Zapatilla", sku="2")
+    one, other = (offer("oechsle", "35.90", "Repetidor Wifi", sku) for sku in ("1", "2"))
+
+    assert await publish(session, one) == [("oechsle", "1")]
+    assert await publish(session, other) == []
+
+
+async def test_a_store_shows_both_products_of_one_name_when_their_prices_differ(
+    session: AsyncSession,
+) -> None:
+    # The sizes of a mattress may share the name: the price tells them apart.
+    small, big = offer("oechsle", "20", "Colchon", "1"), offer("oechsle", "30", "Colchon", "2")
+
+    assert await publish(session, small, big) == [("oechsle", "1"), ("oechsle", "2")]
+
+
+async def test_the_models_tottus_gives_one_name_are_all_shown(session: AsyncSession) -> None:
+    first, second = (offer("tottus", "10", "Zapatilla", sku) for sku in ("1", "2"))
 
     assert await publish(session, first, second) == [("tottus", "1"), ("tottus", "2")]
 

@@ -16,8 +16,8 @@ from src.use_cases.topics.select_topic_offers.topic_matcher import topic_takes
 
 # What counts against a topic's max_per_hour.
 CAP_WINDOW = timedelta(hours=1)
-# It lists a promotion once per mall, each with its own sku and all with one name.
-STORES_OF_MALLS = frozenset({"realplaza"})
+# It gives one name to many models, so two of its products with one name are not a repeat.
+STORES_THAT_SHARE_NAMES = frozenset({"tottus"})
 
 
 async def select_for_topic(
@@ -75,10 +75,10 @@ async def select_for_topic(
 def without_repeats(
     offers: Sequence[ScrapedProduct], live: Sequence[LiveOffer]
 ) -> list[ScrapedProduct]:
-    """The offers whose product no other store, or no other mall, shows at the same price or less,
-    neither among the live ones nor earlier in the list. The stores of one group list a product
-    under one name; in a single store a name proves nothing, since Tottus gives the same one to
-    many models."""
+    """The offers that repeat neither a live one nor one earlier in the list. The stores of one
+    group list a product under one name: another store repeats it unless it is cheaper there. A
+    store repeats its own when the price is the same too: Real Plaza lists a promotion once per
+    mall, and others a product under several skus."""
     shown: dict[str, list[tuple[str, Decimal]]] = {}
     for o in live:
         shown.setdefault(o.name, []).append((o.store, o.price))
@@ -86,7 +86,9 @@ def without_repeats(
     for p in offers:
         same_name = shown.setdefault(fold(p.name), [])
         if any(
-            price <= p.price and (store != p.store or store in STORES_OF_MALLS)
+            price <= p.price
+            if store != p.store
+            else price == p.price and store not in STORES_THAT_SHARE_NAMES
             for store, price in same_name
         ):
             continue
