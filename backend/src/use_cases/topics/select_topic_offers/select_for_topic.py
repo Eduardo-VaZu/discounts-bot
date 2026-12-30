@@ -1,6 +1,5 @@
 from collections.abc import Sequence
 from datetime import timedelta
-from decimal import Decimal
 
 from src.persistency.models import Topic
 from src.persistency.repositories.sent_offer import LiveOffer, PublishedPrice
@@ -16,7 +15,7 @@ from src.use_cases.topics.select_topic_offers.topic_matcher import topic_takes
 
 # What counts against a topic's max_per_hour.
 CAP_WINDOW = timedelta(hours=1)
-# It gives one name to many models, so two of its products with one name are not a repeat.
+# Several of its articles may have one name, so only the variants of one page are a repeat.
 STORES_THAT_SHARE_NAMES = frozenset({"tottus"})
 
 
@@ -79,22 +78,26 @@ def without_repeats(
     group list a product under one name: another store repeats it unless it is cheaper there. A
     store repeats its own when the price is the same too: Real Plaza lists a promotion once per
     mall, and others a product under several skus."""
-    shown: dict[str, list[tuple[str, Decimal]]] = {}
+    shown: dict[str, list[LiveOffer]] = {}
     for o in live:
-        shown.setdefault(o.name, []).append((o.store, o.price))
+        shown.setdefault(o.name, []).append(o)
     kept: list[ScrapedProduct] = []
     for p in offers:
-        same_name = shown.setdefault(fold(p.name), [])
-        if any(
-            price <= p.price
-            if store != p.store
-            else price == p.price and store not in STORES_THAT_SHARE_NAMES
-            for store, price in same_name
-        ):
-            continue
-        same_name.append((p.store, p.price))
-        kept.append(p)
+        offer = LiveOffer(fold(p.name), p.store, p.price, p.url)
+        same_name = shown.setdefault(offer.name, [])
+        if not any(is_repeat(offer, o) for o in same_name):
+            same_name.append(offer)
+            kept.append(p)
     return kept
+
+
+def is_repeat(offer: LiveOffer, shown: LiveOffer) -> bool:
+    """Whether the offer adds nothing to one already shown with the same name."""
+    if offer.store != shown.store:
+        return shown.price <= offer.price
+    return shown.price == offer.price and (
+        offer.store not in STORES_THAT_SHARE_NAMES or offer.url == shown.url
+    )
 
 
 async def published_prices(

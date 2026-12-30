@@ -120,10 +120,19 @@ async def test_a_store_shows_both_products_of_one_name_when_their_prices_differ(
     assert await publish(session, small, big) == [("oechsle", "1"), ("oechsle", "2")]
 
 
-async def test_the_models_tottus_gives_one_name_are_all_shown(session: AsyncSession) -> None:
-    first, second = (offer("tottus", "10", "Zapatilla", sku) for sku in ("1", "2"))
+async def test_the_variants_of_a_tottus_article_are_shown_once_per_price(
+    session: AsyncSession,
+) -> None:
+    # Its variants open one page; another article may have the same name.
+    page = {"url": "https://example.com/tottus/articulo/7/zapatilla"}
+    red, blue, green = (
+        offer("tottus", price, "Zapatilla", sku).model_copy(update=page)
+        for sku, price in (("7/1", "10"), ("7/2", "10"), ("7/3", "12"))
+    )
 
-    assert await publish(session, first, second) == [("tottus", "1"), ("tottus", "2")]
+    assert await publish(session, red) == [("tottus", "7/1")]
+    assert await publish(session, blue, green) == [("tottus", "7/3")]
+    assert await publish(session, offer("tottus", "10", "Zapatilla", "8/1")) == [("tottus", "8/1")]
 
 
 async def test_when_the_shown_offer_ends_the_other_store_takes_its_place(

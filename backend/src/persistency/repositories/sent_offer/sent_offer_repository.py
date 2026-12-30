@@ -38,6 +38,7 @@ class LiveOffer:
     name: str
     store: str
     price: Decimal
+    url: str
 
 
 class SentOfferRepository(BaseRepository[SentOffer]):

@@ -56,7 +56,7 @@ class SentOfferRepositoryAdapter(BaseRepositoryAdapter[SentOffer], SentOfferRepo
         found: list[LiveOffer] = []
         for chunk in batched(names, LOOKUP_CHUNK, strict=False):
             statement = (
-                select(Product.name, SentOffer.store, col(SentOffer.price))
+                select(Product.name, SentOffer.store, col(SentOffer.price), Product.url)
                 .join(
                     Product,
                     and_(
@@ -71,8 +71,8 @@ class SentOfferRepositoryAdapter(BaseRepositoryAdapter[SentOffer], SentOfferRepo
                 )
             )
             found += [
-                LiveOffer(fold(written), store, price)
-                for written, store, price in (await self._session.exec(statement)).all()
+                LiveOffer(fold(written), store, price, url)
+                for written, store, price, url in (await self._session.exec(statement)).all()
             ]
         return found
 
