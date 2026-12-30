@@ -13,10 +13,12 @@ from src.persistency.repositories.base_repository_adapter import BaseRepositoryA
 from src.persistency.repositories.clock import since
 from src.persistency.repositories.sent_offer.sent_offer_repository import (
     MISSES_BEFORE_END,
+    LiveOffer,
     PublishedPrice,
     SentOfferRepository,
     SentRecord,
 )
+from src.shared import ACCENTED, PLAIN, fold
 
 # Skus per query: far under the driver's limit of bound parameters.
 LOOKUP_CHUNK = 1000
@@ -48,6 +50,31 @@ class SentOfferRepositoryAdapter(BaseRepositoryAdapter[SentOffer], SentOfferRepo
                 }
             )
         return prices
+
+    async def find_live_by_names(self, topic_id: UUID, names: Sequence[str]) -> list[LiveOffer]:
+        name = func.translate(func.lower(col(Product.name)), ACCENTED, PLAIN)
+        found: list[LiveOffer] = []
+        for chunk in batched(names, LOOKUP_CHUNK, strict=False):
+            statement = (
+                select(Product.name, SentOffer.store, col(SentOffer.price))
+                .join(
+                    Product,
+                    and_(
+                        col(Product.store) == col(SentOffer.store),
+                        col(Product.sku) == col(SentOffer.sku),
+                    ),
+                )
+                .where(
+                    SentOffer.topic_id == topic_id,
+                    col(SentOffer.ended).is_(False),
+                    name.in_(chunk),
+                )
+            )
+            found += [
+                LiveOffer(fold(written), store, price)
+                for written, store, price in (await self._session.exec(statement)).all()
+            ]
+        return found
 
     async def upsert_prices(
         self, topic_id: UUID, records: Mapping[tuple[str, str], SentRecord]

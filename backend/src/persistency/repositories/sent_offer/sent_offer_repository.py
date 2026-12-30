@@ -31,6 +31,15 @@ class PublishedPrice:
     ended: bool
 
 
+@dataclass(frozen=True)
+class LiveOffer:
+    """An offer a topic still shows, by the name its store gives the product, folded."""
+
+    name: str
+    store: str
+    price: Decimal
+
+
 class SentOfferRepository(BaseRepository[SentOffer]):
     @abstractmethod
     async def find_prices(
@@ -38,6 +47,11 @@ class SentOfferRepository(BaseRepository[SentOffer]):
     ) -> dict[str, PublishedPrice]:
         """What the topic last published each of these skus at; a sku it never published is
         missing."""
+
+    @abstractmethod
+    async def find_live_by_names(self, topic_id: UUID, names: Sequence[str]) -> list[LiveOffer]:
+        """The offers the topic published and that have not ended, of the products of any store
+        with one of these names, which come folded."""
 
     @abstractmethod
     async def upsert_prices(

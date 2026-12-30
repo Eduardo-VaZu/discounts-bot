@@ -1,9 +1,11 @@
 from collections.abc import Sequence
 from datetime import timedelta
+from decimal import Decimal
 
 from src.persistency.models import Topic
-from src.persistency.repositories.sent_offer import PublishedPrice
+from src.persistency.repositories.sent_offer import LiveOffer, PublishedPrice
 from src.persistency.transactions import Repositories
+from src.shared import fold
 from src.use_cases.products import ProductContract, percent_off
 from src.use_cases.products.sync_products import ScrapedProduct
 from src.use_cases.topics.select_topic_offers.select_topic_offers_contract import (
@@ -14,6 +16,8 @@ from src.use_cases.topics.select_topic_offers.topic_matcher import topic_takes
 
 # What counts against a topic's max_per_hour.
 CAP_WINDOW = timedelta(hours=1)
+# It lists a promotion once per mall, each with its own sku and all with one name.
+STORES_OF_MALLS = frozenset({"realplaza"})
 
 
 async def select_for_topic(
@@ -24,8 +28,9 @@ async def select_for_topic(
 ) -> TopicOffers | None:
     """What the topic should publish now out of these products; None when nothing is new. A
     product comes back only when its price falls below the one the topic last showed, or, if that
-    offer ended, when it is back at that price. It only
-    reads: the offers are recorded once they are delivered (see MarkOffersPublishedHandler)."""
+    offer ended, when it is back at that price. One the topic already shows from another store is
+    left out unless it is cheaper. It only reads: the offers are recorded once they are delivered
+    (see MarkOffersPublishedHandler)."""
     matching = [p for p in products if topic_takes(topic, p)]
     published = await published_prices(repositories, topic, matching)
     # An ended offer comes back when the product is at its old price again, not before.
@@ -36,13 +41,15 @@ async def select_for_topic(
         or p.price < last.price
         or (last.ended and p.price <= last.price)
     ]
-    if not fresh:
-        return None
     # The cap is for the hour, so a later batch gets only what an earlier one left. What it holds
     # back stays unpublished and is selected again once the hour has passed.
     left = topic.max_per_hour - await repositories.sent_offers.count_since(topic.id, CAP_WINDOW)
+    if not fresh or left <= 0:
+        return None
     fresh.sort(key=lambda p: percent_off(p.list_price, p.price), reverse=True)
-    shown = fresh[: max(left, 0)]
+    names = {fold(p.name) for p in fresh}
+    live = await repositories.sent_offers.find_live_by_names(topic.id, list(names))
+    shown = without_repeats(fresh, live)[:left]
     if not shown:
         return None
     return TopicOffers(
@@ -63,6 +70,29 @@ async def select_for_topic(
             for p in shown
         ],
     )
+
+
+def without_repeats(
+    offers: Sequence[ScrapedProduct], live: Sequence[LiveOffer]
+) -> list[ScrapedProduct]:
+    """The offers whose product no other store, or no other mall, shows at the same price or less,
+    neither among the live ones nor earlier in the list. The stores of one group list a product
+    under one name; in a single store a name proves nothing, since Tottus gives the same one to
+    many models."""
+    shown: dict[str, list[tuple[str, Decimal]]] = {}
+    for o in live:
+        shown.setdefault(o.name, []).append((o.store, o.price))
+    kept: list[ScrapedProduct] = []
+    for p in offers:
+        same_name = shown.setdefault(fold(p.name), [])
+        if any(
+            price <= p.price and (store != p.store or store in STORES_OF_MALLS)
+            for store, price in same_name
+        ):
+            continue
+        same_name.append((p.store, p.price))
+        kept.append(p)
+    return kept
 
 
 async def published_prices(

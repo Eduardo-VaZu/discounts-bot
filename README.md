@@ -22,7 +22,9 @@ of a forum group, one message per offer as soon as its store is read.
 
 A topic publishes up to 20 offers an hour, the biggest discounts of each batch first, and every hour
 a report with how many it published and its 5 best. An offer that saves under S/ 3, a software
-license or a vitamin or supplement is not published.
+license or a vitamin or supplement is not published, and a product a topic already shows from one
+store is not repeated from another, nor a promotion of Real Plaza from another mall, unless it is
+cheaper there.
 `/tema base` creates the topics by rubro, one for the offers up to S/ 1 and one for those over S/ 1
 and up to S/ 5, which are then in no other base topic; run again it brings their rules up to date.
 
