@@ -1,6 +1,7 @@
 """The topics `/tema base` creates in a forum group, one per rubro of the catalog. Every word is a
 whole department (it ends in a slash), written as its store writes it but with no accents, and is
-in one rubro only, so an offer never lands in two."""
+in one rubro only, so an offer never lands in two. Oechsle's "Supermercado" also holds cleaning,
+personal care and car products, so its parts are listed one by one."""
 
 from dataclasses import dataclass
 
@@ -76,6 +77,7 @@ BASE_TOPICS = (
         "salud",
         "salud y bienestar",
         "wellness",
+        "supermercado/higiene y salud",
     ),
     rubro(
         "MODA & CALZADO",
@@ -117,7 +119,13 @@ BASE_TOPICS = (
         "comida",
         "snacks",
         "confiteria",
-        "supermercado",
+        "supermercado/licores y bebidas",
+        "supermercado/jugos y bebidas",
+        "supermercado/reposteria y canasta",
+        "supermercado/lacteos y huevos",
+        "supermercado/confiteria",
+        "supermercado/mercado saludable",
+        "supermercado/cenas navidenas",
         "marca tottus",
         "novedades",
         "packs",
@@ -141,7 +149,9 @@ BASE_TOPICS = (
         "mascotas",
         "mundo mascotas",
         "automotriz",
+        "supermercado/automotor",
         "limpieza",
+        "supermercado/limpieza",
         "autoliquidables",
         "promociones",
     ),
