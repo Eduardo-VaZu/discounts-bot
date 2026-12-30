@@ -9,7 +9,6 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class BaseTopic:
     name: str
-    icon: str
     min_percent: int
     max_percent: int
     # Empty: every category.
@@ -21,15 +20,14 @@ class BaseTopic:
 REMATES_FROM = 70
 
 
-def rubro(name: str, icon: str, *departments: str) -> BaseTopic:
-    return BaseTopic(name, icon, 10, REMATES_FROM - 1, tuple(f"{d}/" for d in departments))
+def rubro(name: str, *departments: str) -> BaseTopic:
+    return BaseTopic(name, 10, REMATES_FROM - 1, tuple(f"{d}/" for d in departments))
 
 
 BASE_TOPICS = (
-    BaseTopic("ERRORES & REMATES", "🔥", REMATES_FROM, 99, ()),
+    BaseTopic("ERRORES & REMATES", REMATES_FROM, 99, ()),
     rubro(
         "TECNOLOGÍA & GAMING",
-        "💻",
         "tecnologia",
         "smarthome y domotica",
         "jugueteria",
@@ -37,7 +35,6 @@ BASE_TOPICS = (
     ),
     rubro(
         "HOGAR & ELECTRO",
-        "🏠",
         "electrohogar",
         "electricidad",
         "iluminacion",
@@ -65,7 +62,6 @@ BASE_TOPICS = (
     ),
     rubro(
         "BELLEZA & PERFUMES",
-        "💄",
         "belleza",
         "belleza y accesorios",
         "belleza y cuidado personal",
@@ -81,7 +77,6 @@ BASE_TOPICS = (
     ),
     rubro(
         "MODA & CALZADO",
-        "👟",
         "moda",
         "moda mujer",
         "moda hombre",
@@ -93,7 +88,6 @@ BASE_TOPICS = (
     ),
     rubro(
         "COMIDA & SUPER",
-        "🍔",
         "abarrotes",
         "bebidas",
         "bebidas alcoholicas",
@@ -132,7 +126,6 @@ BASE_TOPICS = (
     ),
     rubro(
         "OTROS & VARIOS",
-        "🎁",
         "bebe e infantil",
         "bebes y ninos",
         "mundo bebe",

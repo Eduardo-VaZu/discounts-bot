@@ -9,9 +9,6 @@ import time
 from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
-from datetime import time as day_time
-from itertools import batched
 from pathlib import Path
 from typing import Protocol
 
@@ -22,12 +19,11 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 from src.bot import router
 from src.bot.commands import COMMANDS
 from src.bot.messages import (
-    digest_line,
     digest_text,
-    digest_title,
     ended_line,
     ended_text,
     more_drops_text,
+    report_text,
 )
 from src.bot.offer_delivery import biggest_drops, send_offer
 from src.bot.topic_router import router as topic_router
@@ -48,12 +44,7 @@ from src.use_cases.products.dependencies import (
 from src.use_cases.products.list_categories import ListCategoriesQuery
 from src.use_cases.products.search_discounted_products import SearchDiscountedProductsQuery
 from src.use_cases.products.search_products import SearchProductsQuery
-from src.use_cases.products.sync_products import (
-    PriceChange,
-    ScrapedProduct,
-    SyncProductsCommand,
-    SyncResult,
-)
+from src.use_cases.products.sync_products import PriceChange, ScrapedProduct, SyncProductsCommand
 from src.use_cases.subscribers.dependencies import (
     list_subscribers_handler,
     subscribe_chat_handler,
@@ -76,6 +67,7 @@ from src.use_cases.topics.dependencies import (
     mark_offers_ended_handler,
     mark_offers_published_handler,
     record_misses_handler,
+    report_topics_handler,
     select_topic_offers_handler,
     update_topic_handler,
 )
@@ -85,18 +77,13 @@ from src.use_cases.topics.list_topics import ListTopicsQuery
 from src.use_cases.topics.mark_offers_ended import MarkOffersEndedCommand
 from src.use_cases.topics.mark_offers_published import MarkOffersPublishedCommand
 from src.use_cases.topics.record_misses import RecordMissesCommand
+from src.use_cases.topics.report_topics import ReportTopicsQuery
 from src.use_cases.topics.select_topic_offers import SelectTopicOffersCommand, TopicOffers
 from src.use_cases.topics.update_topic import UpdateTopicCommand
 
 logger = logging.getLogger("worker")
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
-# Peru has no daylight saving time, so a fixed offset is right all year.
-LIMA = timezone(timedelta(hours=-5))
-# The topics publish in these hours, by the clock of Lima; what is found at night and is still on
-# goes in the first digest. The minute after 23:00 lets that last digest out.
-OPENS, CLOSES = day_time(8, 0), day_time(23, 1)
-# Telegram formats at most 100 pieces (links, bold, struck) of a message, and an offer has up to 4.
-DIGEST_OFFERS = 20
+REPORT_INTERVAL_SECONDS = 3600
 # The drops of a batch each chat is told one by one; the rest are only counted, so one scraping
 # batch never fills a chat with offers.
 DROPS_SHOWN = 8
@@ -172,52 +159,12 @@ class DropBudget:
 
 
 @dataclass
-class OfferPool:
-    """The offers the rounds just read, for the digests to choose among every store at once and
-    not in the order the stores are read. In memory: the database does not know when a product
-    that did not change was last read, and the first round after a restart fills it again."""
-
-    keep_seconds: float
-    # The time of day and not a monotonic clock, which stands still while a laptop sleeps.
-    clock: Callable[[], float] = time.time
-    _read: dict[tuple[str, str], tuple[float, ScrapedProduct]] = field(
-        default_factory=dict[tuple[str, str], tuple[float, ScrapedProduct]]
-    )
-    _lows: set[tuple[str, str]] = field(default_factory=set[tuple[str, str]])
-
-    def add(self, products: Sequence[ScrapedProduct], changes: Sequence[PriceChange]) -> None:
-        now = self.clock()
-        for product in products:
-            key = (product.store, product.sku)
-            if product.list_price > product.price:
-                self._read[key] = (now, product)
-            else:
-                self._read.pop(key, None)
-        for change in changes:
-            key = (change.product.store, change.sku)
-            if change.record_low:
-                self._lows.add(key)
-            else:
-                self._lows.discard(key)
-
-    def offers(self) -> list[ScrapedProduct]:
-        """The offers read in the last `keep_seconds`; the older ones are forgotten."""
-        since = self.clock() - self.keep_seconds
-        self._read = {key: found for key, found in self._read.items() if found[0] >= since}
-        self._lows &= self._read.keys()
-        return [product for _, product in self._read.values()]
-
-    def record_lows(self) -> frozenset[tuple[str, str]]:
-        return frozenset(self._lows)
-
-
-@dataclass
 class PublishBatch:
     """A saved batch waiting for its messages. `store` holds the counters of its store in the
     round and `failed` the batches of that round that failed: both are the round's, shared."""
 
     products: list[ScrapedProduct]
-    synced: SyncResult
+    changes: list[PriceChange]
     store: Counter[str]
     failed: list[int]
 
@@ -243,8 +190,8 @@ async def publish_topic_offers(
 ) -> tuple[int, int]:
     """Sends each offer to its topic as its own message and records each one as soon as Telegram
     delivers it, so a restart in the middle of the batch loses no sent offer and the next round
-    does not send it again. A refused send leaves the offer unrecorded, so the next digest may
-    take it; after REFUSALS_BEFORE_SKIP in a row the rest of the batch is left out. A chat off the
+    does not send it again. A refused send leaves the offer unrecorded, so the next round selects
+    it again; after REFUSALS_BEFORE_SKIP in a row the rest of the batch is left out. A chat off the
     allowed list gets nothing and nothing is recorded. Gives how many were sent and refused."""
     if allowed and offers.chat_id not in allowed:
         return 0, 0
@@ -277,94 +224,6 @@ async def publish_topic_offers(
                 MarkOffersPublishedCommand(topic_id=offers.topic_id, prices=[delivered])
             )
     return delivered_count, refused_total
-
-
-def lima_now() -> datetime:
-    return datetime.now(LIMA)
-
-
-def is_open(now: datetime) -> bool:
-    return OPENS <= now.time() < CLOSES
-
-
-def seconds_to_next_hour(now: datetime) -> float:
-    """One second past the hour, so a timer that fires a little early does not publish twice."""
-    return 3601 - (now.minute * 60 + now.second + now.microsecond / 1_000_000)
-
-
-async def publish_digest(
-    notifier: Notifier, allowed: Sequence[int], offers: TopicOffers, at: datetime
-) -> int:
-    """Sends the offers of a topic in one message, grouped by store, and records them once Telegram
-    delivers it. A refused digest records nothing, so the next one selects its offers again.
-    Gives how many offers were delivered."""
-    if allowed and offers.chat_id not in allowed:
-        return 0
-    delivered_count = 0
-    deals = zip(offers.products, offers.prices, strict=True)
-    for deal in batched(deals, DIGEST_OFFERS, strict=False):
-        # They come by discount: the store of the best offer goes first.
-        stores = list(dict.fromkeys(product.store for product, _ in deal))
-        grouped = sorted(deal, key=lambda d: stores.index(d[0].store))
-        heading = digest_title(offers.topic_name, at, len(grouped))
-        lines = [(product.store, digest_line(product)) for product, _ in grouped]
-        message_id = await notifier.notify_topic(
-            offers.chat_id, offers.thread_id, digest_text(heading, lines)
-        )
-        if message_id is None:
-            break
-        delivered_count += len(grouped)
-        delivered = [
-            price.model_copy(
-                update={
-                    "message_id": message_id,
-                    "position": position,
-                    "block": line,
-                    "heading": heading,
-                }
-            )
-            for position, ((_, price), (_, line)) in enumerate(zip(grouped, lines, strict=True))
-        ]
-        async with AsyncSession(get_engine(), expire_on_commit=False) as session:
-            await mark_offers_published_handler(session).handle(
-                MarkOffersPublishedCommand(topic_id=offers.topic_id, prices=delivered)
-            )
-    return delivered_count
-
-
-async def publish_digests(
-    notifier: Notifier, allowed: Sequence[int], pool: OfferPool, at: datetime
-) -> None:
-    """The digest of every topic, out of what all the stores show now."""
-    async with PUBLISHING:
-        products = pool.offers()
-        async with AsyncSession(get_engine(), expire_on_commit=False) as session:
-            selected = await select_topic_offers_handler(session).handle(
-                SelectTopicOffersCommand(products, record_lows=pool.record_lows())
-            )
-        delivered = 0
-        for offers in selected:
-            delivered += await publish_digest(notifier, allowed, offers, at)
-    logger.info(
-        "digest: %d of %d offers delivered, %d topics, out of %d read",
-        delivered,
-        sum(len(offers.products) for offers in selected),
-        len(selected),
-        len(products),
-    )
-
-
-async def digest_forever(notifier: Notifier, allowed: Sequence[int], pool: OfferPool) -> None:
-    while True:
-        await asyncio.sleep(seconds_to_next_hour(lima_now()))
-        now = lima_now()
-        if not is_open(now):
-            continue
-        # Like a scraping round: a failed digest is logged and the next hour tries again.
-        try:
-            await publish_digests(notifier, allowed, pool, now)
-        except Exception:
-            logger.exception("hourly digest failed")
 
 
 async def tell_drops(
@@ -416,9 +275,9 @@ async def end_offers(notifier: Notifier, allowed: Sequence[int], command: EndOff
                 )
 
 
-async def save_batch(products: Sequence[ScrapedProduct]) -> SyncResult:
+async def save_batch(products: Sequence[ScrapedProduct]) -> list[PriceChange]:
     """What a round does with each batch it reads, a walked one or a re-read one: it is saved, and
-    the price changes and the new products are what its messages are made of."""
+    the price changes are what its messages are made of."""
     async with AsyncSession(get_engine(), expire_on_commit=False) as session:
         return await sync_products_handler(session).handle(SyncProductsCommand(products))
 
@@ -427,52 +286,33 @@ async def publish_batch(
     notifier: Notifier,
     allowed: Sequence[int],
     products: Sequence[ScrapedProduct],
-    synced: SyncResult,
+    changes: Sequence[PriceChange],
     drops: DropBudget,
 ) -> tuple[int, int]:
-    """The messages of a saved batch: its price drops and its exceptional offers go out, and a
-    price that went back up ends offers. The other offers wait for the digest of the hour. Gives
-    how many offers were sent and refused."""
+    """The messages of a saved batch: its price drops and its offers go out, and a price that went
+    back up ends offers. Gives how many offers were sent and refused."""
     # It goes before the topics: the price change is saved and never detected again.
-    await tell_drops(notifier, synced.changes, drops)
-    sent = refused = 0
-    if is_open(lima_now()):
-        sent, refused = await publish_exceptional(notifier, allowed, products, synced)
-    # A price that went back up ends the offers published at the lower one.
-    rises = [(c.product.store, c.sku) for c in synced.changes if c.product.price > c.old_price]
-    if rises:
-        await end_offers(notifier, allowed, EndOffersCommand(keys=rises))
-    return sent, refused
-
-
-async def publish_exceptional(
-    notifier: Notifier,
-    allowed: Sequence[int],
-    products: Sequence[ScrapedProduct],
-    synced: SyncResult,
-) -> tuple[int, int]:
-    """The offers that cannot wait for a digest, each as its own message. Only the ones that just
-    appeared: an old clearance would use up the hour's places of a price error."""
-    offered = synced.just_offered()
-    products = [p for p in products if (p.store, p.sku) in offered]
-    if not products:
-        return 0, 0
+    await tell_drops(notifier, changes, drops)
     async with PUBLISHING:
         async with AsyncSession(get_engine(), expire_on_commit=False) as session:
             topic_offers = await select_topic_offers_handler(session).handle(
                 SelectTopicOffersCommand(
                     products,
                     record_lows=frozenset(
-                        (c.product.store, c.sku) for c in synced.changes if c.record_low
+                        (c.product.store, c.sku) for c in changes if c.record_low
                     ),
-                    alone=True,
                 )
             )
         sent = refused = 0
+        # One message per topic and batch too.
         for batch in topic_offers:
             batch_sent, batch_refused = await publish_topic_offers(notifier, allowed, batch)
             sent += batch_sent
             refused += batch_refused
+    # A price that went back up ends the offers published at the lower one.
+    rises = [(c.product.store, c.sku) for c in changes if c.product.price > c.old_price]
+    if rises:
+        await end_offers(notifier, allowed, EndOffersCommand(keys=rises))
     return sent, refused
 
 
@@ -481,20 +321,15 @@ class Publisher:
     loops of the stores go on reading: a round ends when its batches are saved, not when its
     messages are delivered. The offers are chosen when their batch's turn comes, so a batch of an
     earlier round never makes a later one repeat an offer. What is queued is lost in a restart;
-    the next round reads those products again and the digest takes the undelivered offers."""
+    the next round reads those products again and selects the offers not yet delivered."""
 
-    def __init__(
-        self, notifier: Notifier, allowed: Sequence[int], drops: DropBudget, pool: OfferPool
-    ) -> None:
-        self._pool = pool
+    def __init__(self, notifier: Notifier, allowed: Sequence[int], drops: DropBudget) -> None:
         self._notifier = notifier
         self._allowed = allowed
         self._drops = drops
         self._jobs: asyncio.Queue[PublishBatch | FinishRound] = asyncio.Queue()
 
     def submit(self, job: PublishBatch | FinishRound) -> None:
-        if isinstance(job, PublishBatch):  # at once: a digest does not wait for the queue
-            self._pool.add(job.products, job.synced.changes)
         self._jobs.put_nowait(job)
 
     async def drain(self) -> None:
@@ -515,10 +350,10 @@ class Publisher:
 
     async def _publish(self, job: PublishBatch) -> None:
         """One batch that fails (Telegram down, a bad offer) costs that batch's messages: the next
-        digest may take its offers, and the rest goes on."""
+        round selects the offers not yet delivered again, and the rest goes on."""
         try:
             sent, refused = await publish_batch(
-                self._notifier, self._allowed, job.products, job.synced, self._drops
+                self._notifier, self._allowed, job.products, job.changes, self._drops
             )
         except Exception:
             job.failed.append(len(job.products))
@@ -559,15 +394,15 @@ async def scrape_round(stores: Sequence[StoreScraper], publisher: Publisher) -> 
         """One batch that fails (a database blink, a bad product) costs that batch: the products
         the next round reads again are saved then, and the rest of this round goes on."""
         try:
-            synced = await save_batch(products)
+            changes = await save_batch(products)
         except Exception:
             failed.append(len(products))
             logger.exception("a batch of %d products failed, going on", len(products))
             return
         store = totals.setdefault(products[0].store, Counter())
         store["products"] += len(products)
-        store["changes"] += len(synced.changes)
-        publisher.submit(PublishBatch(products, synced, store, failed))
+        store["changes"] += len(changes)
+        publisher.submit(PublishBatch(products, changes, store, failed))
 
     async with new_http_client() as http:
         read: set[tuple[str, str]] = set()
@@ -619,6 +454,27 @@ def describe(counts: Counter[str]) -> str:
         f"{counts['products']} products, {counts['changes']} price changes, "
         f"{counts['sent']} offers sent, {counts['refused']} refused"
     )
+
+
+async def publish_reports(notifier: Notifier, allowed: Sequence[int]) -> None:
+    """Posts, in each topic that published something in the last hour, a report of it. A report is
+    not an offer: nothing is recorded, and one that Telegram refuses is not sent again."""
+    async with AsyncSession(get_engine(), expire_on_commit=False) as session:
+        reports = await report_topics_handler(session).handle(ReportTopicsQuery())
+    for report in reports:
+        if allowed and report.chat_id not in allowed:
+            continue
+        await notifier.notify_topic(report.chat_id, report.thread_id, report_text(report))
+
+
+async def report_forever(notifier: Notifier, allowed: Sequence[int]) -> None:
+    while True:
+        await asyncio.sleep(REPORT_INTERVAL_SECONDS)
+        # Like a scraping round: a failed report is logged and the next hour tries again.
+        try:
+            await publish_reports(notifier, allowed)
+        except Exception:
+            logger.exception("hourly report failed")
 
 
 def interval_of(store: StoreScraper, general_minutes: int) -> int:
@@ -684,14 +540,9 @@ async def scrape_stores(
 ) -> None:
     """A loop for each store, with its own rounds, limit, interval and pauses: a store that hangs
     or fails costs its own round, and a new store in STORES needs no change here."""
-    # Two rounds of the slowest store: one that fails a round does not leave the digest.
-    longest = max((interval_of(store, interval_minutes) for store in STORES), default=0)
-    pool = OfferPool(keep_seconds=2 * 60 * longest)
-    drops = DropBudget(DROPS_PER_HOUR, DROPS_WINDOW_SECONDS)
-    publisher = Publisher(notifier, allowed, drops, pool)
+    publisher = Publisher(notifier, allowed, DropBudget(DROPS_PER_HOUR, DROPS_WINDOW_SECONDS))
     await asyncio.gather(
         publisher.run(),
-        digest_forever(notifier, allowed, pool),
         *(
             scrape_forever(
                 interval_of(store, interval_minutes), round_limit_seconds, [store], publisher
@@ -758,7 +609,7 @@ async def fill_topic(
     async with PUBLISHING:
         offers = await backfill_topic(BackfillTopicCommand(chat_id=chat_id, thread_id=thread_id))
         if offers is not None:
-            await publish_digest(notifier, allowed, offers, lima_now())
+            await publish_topic_offers(notifier, allowed, offers)
 
 
 async def forget_chat(chat_id: int) -> None:
@@ -836,6 +687,7 @@ async def main() -> None:
     await asyncio.gather(
         heartbeat(),
         scrape_stores(notifier, interval, allowed, limit),
+        report_forever(notifier, allowed),
         poll(dispatcher, bot),
     )
 

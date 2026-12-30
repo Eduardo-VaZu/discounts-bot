@@ -1,22 +1,19 @@
 """Every text the bot and the notifications send, in one place."""
 
 from collections.abc import Sequence
-from datetime import datetime
 from decimal import Decimal
 from html import escape
 from itertools import groupby
 from operator import itemgetter
 
-from src.bot.base_topics import BASE_TOPICS
 from src.use_cases.products import ProductContract, percent_off
 from src.use_cases.topics import TopicContract
+from src.use_cases.topics.report_topics import TopicReport
 
 # One offer message holds a name cut at 90 characters, far under Telegram's 4096.
 NAME_MAX = 90
 RECORD_LOW = " · 🔥 mínimo histórico"
-# A digest holds up to 20 offers: a shorter name keeps each one in two lines of a phone.
-DIGEST_NAME_MAX = 60
-# A store that is not here shows its own name in capitals.
+# For the digests, below. A store that is not here shows its own name in capitals.
 STORE_TITLES = {
     "plazavea": "🟡 <b>Plaza Vea</b>",
     "oechsle": "🔴 <b>Oechsle</b>",
@@ -192,31 +189,21 @@ def offer_text(product: ProductContract, before: Decimal | None = None) -> str:
     return f"🛍 <b>{escape(product.store.upper())}</b>\n{price} {name}{cart}{tag}"
 
 
-def short_name(name: str, limit: int = NAME_MAX) -> str:
-    return name if len(name) <= limit else name[: limit - 1].rstrip() + "…"
+def short_name(name: str) -> str:
+    return name if len(name) <= NAME_MAX else name[: NAME_MAX - 1].rstrip() + "…"
 
 
-def soles(amount: Decimal) -> str:
-    """ "1,049" or "2,499.90": the cents only when there are some."""
-    return f"{amount:,.2f}".removesuffix(".00")
-
-
-def digest_title(topic_name: str, at: datetime, count: int) -> str:
-    icon = next((b.icon for b in BASE_TOPICS if b.name == topic_name), "🏷")
-    offers = "1 oferta" if count == 1 else f"{count} ofertas"
-    return f"{icon} <b>{escape(topic_name)}</b> · {at:%H:%M} · {offers}"
-
-
-def digest_line(product: ProductContract) -> str:
-    """One offer of a digest, in one line under the name of its store."""
-    percent = percent_off(product.list_price, product.price)
-    name = escape(short_name(product.name, DIGEST_NAME_MAX))
-    cart = f' <a href="{escape(product.cart_url)}">🛒</a>' if product.cart_url else ""
-    tag = RECORD_LOW if product.record_low else ""
-    return (
-        f"<b>▼{percent}%</b> S/ {soles(product.price)} (antes {soles(product.list_price)}) "
-        f'<a href="{escape(product.url)}">{name}</a>{cart}{tag}'
+def report_text(report: TopicReport) -> str:
+    """The hourly report of a topic as Telegram HTML: how many offers it published, how many of
+    them ended, and its best ones as they were published."""
+    published = (
+        "1 oferta publicada" if report.published == 1 else f"{report.published} ofertas publicadas"
     )
+    if report.ended:
+        published += " · 1 terminada" if report.ended == 1 else f" · {report.ended} terminadas"
+    title = "La mejor" if len(report.best) == 1 else f"Las {len(report.best)} mejores"
+    best = "\n\n".join(report.best)
+    return f"<b>Resumen de la última hora</b>\n{published}\n\n<b>{title}</b>\n\n{best}"
 
 
 def ended_line(line: str) -> str:
@@ -225,7 +212,8 @@ def ended_line(line: str) -> str:
 
 def digest_text(title: str, lines: Sequence[tuple[str, str]]) -> str:
     """A digest as Telegram HTML: its title, then the offers, (store, line), under the name of
-    each store. The offers of one store come together."""
+    each store. The bot no longer sends digests (2026-12-29 and 30): this writes again the ones
+    still in the topics when an offer of them ends."""
     stores = [
         f"{STORE_TITLES.get(store, f'🛍 <b>{escape(store.upper())}</b>')}\n"
         + "\n".join(line for _, line in offers)

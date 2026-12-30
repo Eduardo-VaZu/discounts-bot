@@ -64,7 +64,6 @@ class SentOfferRepositoryAdapter(BaseRepositoryAdapter[SentOffer], SentOfferRepo
                 "message_id": r.message_id,
                 "position": r.position,
                 "block": r.block,
-                "heading": r.heading,
                 "percent": r.percent,
                 "ended": False,
                 "misses": 0,
@@ -81,7 +80,8 @@ class SentOfferRepositoryAdapter(BaseRepositoryAdapter[SentOffer], SentOfferRepo
                 "message_id": statement.excluded.message_id,
                 "position": statement.excluded.position,
                 "block": statement.excluded.block,
-                "heading": statement.excluded.heading,
+                # Published again on its own: it is not in the digest any more.
+                "heading": None,
                 "percent": statement.excluded.percent,
                 "ended": False,
                 "misses": 0,
@@ -177,12 +177,16 @@ class SentOfferRepositoryAdapter(BaseRepositoryAdapter[SentOffer], SentOfferRepo
         )
         return list((await self._session.exec(statement)).all())
 
-    async def count_since(self, topic_id: UUID, window: timedelta, alone: bool = False) -> int:
+    async def find_since(self, topic_id: UUID, window: timedelta) -> list[SentOffer]:
+        statement = select(SentOffer).where(
+            SentOffer.topic_id == topic_id, col(SentOffer.sent_at) >= since(window)
+        )
+        return list((await self._session.exec(statement)).all())
+
+    async def count_since(self, topic_id: UUID, window: timedelta) -> int:
         statement = (
             select(func.count())
             .select_from(SentOffer)
             .where(SentOffer.topic_id == topic_id, col(SentOffer.sent_at) >= since(window))
         )
-        if alone:
-            statement = statement.where(col(SentOffer.heading).is_(None))
         return (await self._session.exec(statement)).one()

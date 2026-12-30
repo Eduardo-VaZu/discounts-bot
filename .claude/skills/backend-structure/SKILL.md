@@ -411,10 +411,9 @@ through the `Notifier`: `TelegramNotifierAdapter` to every subscribed chat with 
 
 ### Offers in the topics
 
-The rounds put what they read in the worker's `OfferPool`; each hour `publish_digests` picks the best
-of it for every topic (`select_topic_offers`) and sends one message per topic, grouped by store. Only
-what `is_exceptional` says, and only if the batch just found it or its price just dropped
-(`SyncResult.just_offered`), goes out at once, as its own message.
+Each saved batch goes to the worker's `Publisher`, which picks its offers for every topic
+(`select_topic_offers`) and sends each one as its own message; `report_forever` posts the hourly
+report (`report_topics`). `digest_text` only rewrites the digests sent on 2026-12-29 and 30.
 
 ### Scraper traps
 

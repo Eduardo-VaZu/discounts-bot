@@ -7,7 +7,7 @@ from decimal import Decimal
 from uuid import UUID
 
 import pytest
-from sqlmodel import delete, select
+from sqlmodel import delete, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from src.config import get_engine
@@ -285,11 +285,9 @@ async def test_an_offer_of_a_digest_ends_with_the_title_its_message_needs(
     session: AsyncSession,
 ) -> None:
     t = await topic_id(session)
-    offers = [
-        o.model_copy(update={"heading": "title"})
-        for o in (sent("a", "10", 501, 0), sent("b", "20", 501, 1))
-    ]
-    await publish(session, t, *offers)
+    await publish(session, t, sent("a", "10", 501, 0), sent("b", "20", 501, 1))
+    await session.exec(update(SentOffer).values(heading="title"))
+    await session.commit()
     await now_costs(session, a="15", b="20")
 
     [message] = await to_end(session)
@@ -301,9 +299,14 @@ async def test_an_offer_of_a_digest_ends_with_the_title_its_message_needs(
     ]
 
 
-async def test_an_offer_that_went_alone_has_no_title(session: AsyncSession) -> None:
+async def test_an_offer_of_a_digest_published_again_alone_has_no_title(
+    session: AsyncSession,
+) -> None:
     t = await topic_id(session)
-    await publish(session, t, sent("a", "10", 501))
+    await publish(session, t, sent("a", "12", 501))
+    await session.exec(update(SentOffer).values(heading="title"))
+    await session.commit()
+    await publish(session, t, sent("a", "10", 502))
     await now_costs(session, a="15")
 
     [message] = await to_end(session)

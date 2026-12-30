@@ -25,13 +25,14 @@ class SentOffer(SQLModel, table=True):
     # Its place among the offers of one message.
     position: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
     block: str | None = Field(default=None, sa_type=Text)
-    # The title of the digest it went in, to write the message again; null when it went alone.
+    # The title of the digest it went in, to write the message again; null when it went alone, as
+    # every offer does now.
     heading: str | None = Field(default=None, sa_type=Text)
     ended: bool = Field(default=False, sa_column_kwargs={"server_default": "false"})
     # Re-reads in a row that did not find the product buyable; the offer ends at 3.
     misses: int = Field(default=0, sa_column_kwargs={"server_default": "0"})
-    # The discount the offer had when it was published. Null on a row saved before the topic kept
-    # it.
+    # The discount the offer had when it was published, for the hourly report. Null on a row saved
+    # before the topic kept it.
     percent: int | None = None
     # When the offer was published, by the database clock. Null on a row saved before the column.
     sent_at: datetime | None = Field(default=None, sa_type=DateTime(timezone=True))

@@ -14,7 +14,7 @@ SOFTWARE = "software"
 LICENSE_NAME = re.compile(r"\bantivirus\b|(?<!con )(?<!de )\blicencias?\b", re.IGNORECASE)
 
 # Third-party sellers list these at half of a price they never had, and they fill the top of a
-# digest. By category and not by name, since a serum with vitamin C is a real offer; the few for
+# topic. By category and not by name, since a serum with vitamin C is a real offer; the few for
 # pets stay.
 SUPPLEMENTS = re.compile(r"^(?!mascotas/).*/(?:vitaminas|suplement)")
 

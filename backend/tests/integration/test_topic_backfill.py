@@ -227,11 +227,14 @@ class YieldingNotifier(Notifier):
         return True
 
 
-async def test_a_round_and_a_topic_fill_at_once_do_not_repeat_offers(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
+async def test_a_round_and_a_topic_fill_at_once_do_not_repeat_offers_or_pass_the_cap(
+    session: AsyncSession,
 ) -> None:
-    monkeypatch.setattr(worker, "lima_now", lambda: datetime(2026, 12, 29, 12, 0))
+    for n in range(5):
+        await save_product(session, f"p{n}", str(n + 1))
     await create_topic(session)
+    await session.exec(update(Topic).values(max_per_hour=3))
+    await session.commit()
     scraped = [
         ScrapedProduct(
             store="plazavea",
@@ -246,13 +249,12 @@ async def test_a_round_and_a_topic_fill_at_once_do_not_repeat_offers(
     ]
     notifier = YieldingNotifier()
 
-    synced = await worker.save_batch(scraped)
+    async def saved_and_published() -> None:
+        changes = await worker.save_batch(scraped)
+        await worker.publish_batch(notifier, (), scraped, changes, worker.DropBudget(8))
 
     # /tema creates a topic while a round is publishing its batch: both look at the same hour.
-    await asyncio.gather(
-        worker.publish_batch(notifier, (), scraped, synced, worker.DropBudget(8)),
-        worker.fill_topic(notifier, (), CHAT, THREAD),
-    )
+    await asyncio.gather(saved_and_published(), worker.fill_topic(notifier, (), CHAT, THREAD))
 
-    everything = "\n".join(notifier.sent)
-    assert [everything.count(f">Producto p{n}</a>") for n in range(5)] == [1] * 5
+    assert len(notifier.sent) == 3
+    assert len(set(notifier.sent)) == 3

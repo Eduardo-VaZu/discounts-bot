@@ -5,7 +5,6 @@ import asyncio
 import logging
 from collections import Counter
 from collections.abc import AsyncIterator, Callable, Sequence
-from datetime import datetime
 from decimal import Decimal
 from inspect import signature
 from pathlib import Path
@@ -18,31 +17,26 @@ from src import worker
 from src.bot import router
 from src.bot.allowed_chat import allowed_chat
 from src.bot.messages import (
-    digest_line,
     digest_text,
-    digest_title,
     ended_line,
     ended_text,
     more_drops_text,
     offer_text,
+    report_text,
 )
 from src.bot.topic_router import router as topic_router
 from src.notifications import Notifier
 from src.scraping import Reread, StoreScraper
 from src.scraping.stores.vtex import VtexScraper
 from src.use_cases.products import ProductContract
-from src.use_cases.products.sync_products import (
-    PriceChange,
-    ScrapedProduct,
-    SyncProductsCommand,
-    SyncResult,
-)
+from src.use_cases.products.sync_products import PriceChange, ScrapedProduct, SyncProductsCommand
 from src.use_cases.topics.backfill_topic import BackfillTopicCommand
 from src.use_cases.topics.end_offers import EndedBlock, EndedMessage, EndOffersCommand
 from src.use_cases.topics.list_open_offers import ListOpenOffersQuery
 from src.use_cases.topics.mark_offers_ended import MarkOffersEndedCommand
 from src.use_cases.topics.mark_offers_published import MarkOffersPublishedCommand
 from src.use_cases.topics.record_misses import RecordMissesCommand
+from src.use_cases.topics.report_topics import ReportTopicsQuery, TopicReport
 from src.use_cases.topics.select_topic_offers import (
     OfferPrice,
     SelectTopicOffersCommand,
@@ -69,25 +63,11 @@ CONTRACT = ProductContract(
     price=Decimal(10),
     list_price=Decimal(100),
 )
-DROP = PriceChange(product=CONTRACT, old_price=Decimal(20), sku="1")
-DROPPED = SyncResult(changes=[DROP])
+DROP = PriceChange(product=CONTRACT, old_price=Decimal(20))
 PRICES = [OfferPrice(store="plazavea", sku="1", price=Decimal(10))]
 OFFERS = TopicOffers(
-    topic_id=uuid4(),
-    topic_name="TECNO",
-    chat_id=CHAT,
-    thread_id=THREAD,
-    products=[CONTRACT],
-    prices=PRICES,
+    topic_id=uuid4(), chat_id=CHAT, thread_id=THREAD, products=[CONTRACT], prices=PRICES
 )
-NOON = datetime(2026, 12, 29, 12, 0)
-
-
-def digest_of(*products: ProductContract) -> str:
-    """The digest of TECNO at noon, for products already in the order of their stores."""
-    return digest_text(
-        digest_title("TECNO", NOON, len(products)), [(p.store, digest_line(p)) for p in products]
-    )
 
 
 class FakeResource:
@@ -110,20 +90,15 @@ class FakeSync:
     def __init__(self, changes: list[PriceChange]) -> None:
         self._changes = changes
 
-    async def handle(self, _command: SyncProductsCommand) -> SyncResult:
-        return SyncResult(changes=self._changes)
+    async def handle(self, _command: SyncProductsCommand) -> list[PriceChange]:
+        return self._changes
 
 
 class FakeTopicStep:
-    def __init__(
-        self, failure: Exception | None, selected: list[SelectTopicOffersCommand] | None
-    ) -> None:
+    def __init__(self, failure: Exception | None) -> None:
         self._failure = failure
-        self._selected = selected
 
-    async def handle(self, command: SelectTopicOffersCommand) -> list[TopicOffers]:
-        if self._selected is not None:
-            self._selected.append(command)
+    async def handle(self, _command: SelectTopicOffersCommand) -> list[TopicOffers]:
         if self._failure is not None:
             raise self._failure
         return [OFFERS]
@@ -205,11 +180,7 @@ class RecordingNotifier(Notifier):
 
 
 def publisher() -> worker.Publisher:
-    return worker.Publisher(RecordingNotifier(), (), budget(), pool())
-
-
-def pool() -> worker.OfferPool:
-    return worker.OfferPool(keep_seconds=3600)
+    return worker.Publisher(RecordingNotifier(), (), budget())
 
 
 def budget() -> worker.DropBudget:
@@ -223,7 +194,7 @@ async def run_round(
     drops: worker.DropBudget | None = None,
 ) -> dict[str, int]:
     """A round and, once it saved its batches, everything the publisher sends of them."""
-    publisher = worker.Publisher(notifier, allowed, drops or budget(), pool())
+    publisher = worker.Publisher(notifier, allowed, drops or budget())
     runner = asyncio.create_task(publisher.run())
     try:
         read = await worker.scrape_round(stores or worker.STORES, publisher)
@@ -250,9 +221,7 @@ def round_with(
     gone: list[str] | None = None,
     ended_marked: list[MarkOffersEndedCommand] | None = None,
     misses: list[RecordMissesCommand] | None = None,
-    selected: list[SelectTopicOffersCommand] | None = None,
 ) -> None:
-    monkeypatch.setattr(worker, "lima_now", lambda: NOON)
     monkeypatch.setattr(worker, "new_http_client", FakeResource)
     monkeypatch.setattr(worker, "AsyncSession", FakeResource)
     monkeypatch.setattr(worker, "get_engine", lambda: None)
@@ -291,7 +260,7 @@ def round_with(
     monkeypatch.setattr(worker, "record_misses_handler", misses_step)
 
     def topic_step(_session: object) -> FakeTopicStep:
-        return FakeTopicStep(failure, selected)
+        return FakeTopicStep(failure)
 
     monkeypatch.setattr(worker, "sync_products_handler", sync_step)
 
@@ -395,7 +364,6 @@ def deal(
 def offers_of(*deals: tuple[ProductContract, OfferPrice]) -> TopicOffers:
     return TopicOffers(
         topic_id=uuid4(),
-        topic_name="TECNO",
         chat_id=CHAT,
         thread_id=THREAD,
         products=[p for p, _ in deals],
@@ -525,7 +493,7 @@ async def test_a_filled_topic_gets_its_offers_and_they_are_recorded(
 
     await worker.fill_topic(notifier, (CHAT,), CHAT, THREAD)
 
-    assert notifier.topic_texts == [(CHAT, THREAD, digest_of(CONTRACT))]
+    assert notifier.topic_texts == [(CHAT, THREAD, offer_text(CONTRACT))]
     [command] = marked
     assert command.topic_id == OFFERS.topic_id
     assert [(p.store, p.sku, p.price) for p in command.prices] == [("plazavea", "1", Decimal(10))]
@@ -665,226 +633,58 @@ async def test_an_ended_offer_of_a_digest_is_struck_and_the_message_keeps_its_sh
     assert notifier.edits[0] == (CHAT, 555, text)
 
 
-async def test_a_digest_is_one_message_grouped_by_store_and_each_offer_is_recorded(
+def reports_returning(monkeypatch: pytest.MonkeyPatch, reports: list[TopicReport]) -> None:
+    class FakeReport:
+        async def handle(self, _query: ReportTopicsQuery) -> list[TopicReport]:
+            return reports
+
+    def report_step(_session: object) -> FakeReport:
+        return FakeReport()
+
+    monkeypatch.setattr(worker, "AsyncSession", FakeResource)
+    monkeypatch.setattr(worker, "get_engine", lambda: None)
+    monkeypatch.setattr(worker, "report_topics_handler", report_step)
+
+
+def report_of(thread_id: int, chat_id: int = CHAT) -> TopicReport:
+    return TopicReport(
+        chat_id=chat_id, thread_id=thread_id, published=3, ended=0, best=["<b>-90%</b> A"]
+    )
+
+
+async def test_each_topic_with_something_to_report_gets_it_in_its_own_thread(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    marked: list[MarkOffersPublishedCommand] = []
-    round_with(monkeypatch, marked=marked)
-    first, second, third = deal("1", 10), deal("2", 20), deal("3", 30)
-    second = (
-        second[0].model_copy(update={"store": "oechsle"}),
-        second[1].model_copy(update={"store": "oechsle"}),
-    )
+    reports_returning(monkeypatch, [report_of(7), report_of(8)])
     notifier = RecordingNotifier()
 
-    await worker.publish_digest(notifier, (CHAT,), offers_of(first, second, third), NOON)
+    await worker.publish_reports(notifier, (CHAT,))
 
-    # The store with the best offer goes first, and each store shows its best one first.
-    shown = [first[0], third[0], second[0]]
-    assert notifier.topic_texts == [(CHAT, THREAD, digest_of(*shown))]
-    [command] = marked
-    assert [(p.sku, p.message_id, p.position) for p in command.prices] == [
-        ("1", 701, 0),
-        ("3", 701, 1),
-        ("2", 701, 2),
+    assert notifier.topic_texts == [
+        (CHAT, 7, report_text(report_of(7))),
+        (CHAT, 8, report_text(report_of(8))),
     ]
-    assert [p.block for p in command.prices] == [digest_line(p) for p in shown]
-    assert {p.heading for p in command.prices} == {digest_title("TECNO", NOON, 3)}
 
 
-async def test_a_topic_with_a_bigger_cap_gets_its_digest_in_messages_of_20_offers(
+async def test_a_report_for_a_chat_off_the_allow_list_is_not_sent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    marked: list[MarkOffersPublishedCommand] = []
-    round_with(monkeypatch, marked=marked)
+    reports_returning(monkeypatch, [report_of(7, chat_id=CHAT + 1)])
     notifier = RecordingNotifier()
 
-    await worker.publish_digest(
-        notifier, (CHAT,), offers_of(*(deal(str(n), 10 + n) for n in range(25))), NOON
-    )
-
-    assert [len(command.prices) for command in marked] == [20, 5]
-    assert len(notifier.topic_texts) == 2
-
-
-async def test_a_digest_refused_or_off_the_allow_list_records_nothing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    marked: list[MarkOffersPublishedCommand] = []
-    round_with(monkeypatch, marked=marked)
-    off_the_list = RecordingNotifier()
-
-    await worker.publish_digest(RecordingNotifier(delivers=False), (CHAT,), OFFERS, NOON)
-    await worker.publish_digest(off_the_list, (CHAT + 1,), OFFERS, NOON)
-
-    assert marked == []
-    assert off_the_list.topic_texts == []
-
-
-async def test_the_digests_choose_among_what_every_store_just_read(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    selected: list[SelectTopicOffersCommand] = []
-    round_with(monkeypatch, selected=selected)
-    other = SCRAPED.model_copy(update={"store": "oechsle", "sku": "9"})
-    read = pool()
-    read.add([SCRAPED], [])
-    read.add([other], [])
-    notifier = RecordingNotifier()
-
-    await worker.publish_digests(notifier, (CHAT,), read, NOON)
-
-    [command] = selected
-    assert (list(command.products), command.alone) == ([SCRAPED, other], False)
-    assert notifier.topic_texts == [(CHAT, THREAD, digest_of(CONTRACT))]
-
-
-async def test_a_round_sends_at_once_only_what_is_exceptional(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    selected: list[SelectTopicOffersCommand] = []
-    round_with(monkeypatch, selected=selected)
-
-    await run_round(RecordingNotifier(), (CHAT,))
-
-    assert [command.alone for command in selected] == [True]
-
-
-async def test_only_an_offer_that_just_appeared_or_dropped_goes_out_at_once(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    selected: list[SelectTopicOffersCommand] = []
-    round_with(monkeypatch, selected=selected)
-    old, new, dropped, risen = (
-        SCRAPED.model_copy(update={"sku": sku}) for sku in ("old", "new", "dropped", "risen")
-    )
-    synced = SyncResult(
-        changes=[
-            PriceChange(product=CONTRACT, old_price=Decimal(20), sku="dropped"),
-            PriceChange(product=CONTRACT, old_price=Decimal(5), sku="risen"),
-        ],
-        created=frozenset({("plazavea", "new")}),
-    )
-
-    await worker.publish_batch(
-        RecordingNotifier(), (CHAT,), [old, new, dropped, risen], synced, worker.DropBudget(8)
-    )
-
-    [command] = selected
-    assert list(command.products) == [new, dropped]
-
-
-async def test_a_clearance_already_known_waits_for_the_digest(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    round_with(monkeypatch, changes=[])
-    notifier = RecordingNotifier()
-
-    await run_round(notifier, (CHAT,))
+    await worker.publish_reports(notifier, (CHAT,))
 
     assert notifier.topic_texts == []
 
 
-async def test_the_digest_log_counts_what_telegram_delivered(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    caplog.set_level("INFO")
-    round_with(monkeypatch)
-    read = pool()
-    read.add([SCRAPED], [])
-
-    await worker.publish_digests(RecordingNotifier(), (CHAT,), read, NOON)
-    await worker.publish_digests(RecordingNotifier(delivers=False), (CHAT,), read, NOON)
-
-    lines = [r.getMessage() for r in caplog.records if r.name == "worker"]
-    assert [line.split(",")[0] for line in lines] == [
-        "digest: 1 of 1 offers delivered",
-        "digest: 0 of 1 offers delivered",
-    ]
-
-
-async def test_a_round_at_night_publishes_nothing_and_leaves_it_to_the_morning(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_report_is_not_recorded_as_an_offer(monkeypatch: pytest.MonkeyPatch) -> None:
     marked: list[MarkOffersPublishedCommand] = []
     round_with(monkeypatch, marked=marked)
-    monkeypatch.setattr(worker, "lima_now", lambda: datetime(2026, 12, 29, 3, 0))
-    notifier = RecordingNotifier()
+    reports_returning(monkeypatch, [report_of(7)])
 
-    await run_round(notifier, (CHAT,))
+    await worker.publish_reports(RecordingNotifier(), ())
 
-    assert notifier.topic_texts == []
     assert marked == []
-
-
-def test_the_topics_publish_from_8_to_the_digest_of_23() -> None:
-    def is_open(hour: int, minute: int) -> bool:
-        return worker.is_open(datetime(2026, 12, 29, hour, minute))
-
-    assert is_open(8, 0) and is_open(12, 30) and is_open(23, 0)
-    assert not is_open(7, 59) and not is_open(23, 1) and not is_open(0, 0)
-
-
-def test_the_next_digest_is_at_the_next_full_hour() -> None:
-    # A second late on purpose: a timer that fires early would give a digest at 9:59.
-    assert worker.seconds_to_next_hour(datetime(2026, 12, 29, 9, 59, 30)) == 31
-    assert worker.seconds_to_next_hour(datetime(2026, 12, 29, 10, 0, 0)) == 3601
-
-
-async def test_a_digest_that_fails_does_not_stop_the_next_ones(
-    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    tries: list[datetime] = []
-    done = asyncio.Event()
-
-    async def failing(
-        _notifier: Notifier, _allowed: Sequence[int], _pool: worker.OfferPool, at: datetime
-    ) -> None:
-        tries.append(at)
-        if len(tries) == 2:
-            done.set()
-        raise RuntimeError("database down")
-
-    def soon(_now: datetime) -> float:
-        return 0
-
-    monkeypatch.setattr(worker, "publish_digests", failing)
-    monkeypatch.setattr(worker, "seconds_to_next_hour", soon)
-    monkeypatch.setattr(worker, "lima_now", lambda: NOON)
-    loop = asyncio.create_task(worker.digest_forever(RecordingNotifier(), (), pool()))
-    await asyncio.wait_for(done.wait(), timeout=2)
-    loop.cancel()
-
-    assert "digest failed" in caplog.text
-
-
-def test_the_pool_holds_the_last_read_of_each_offer_and_forgets_the_old_ones() -> None:
-    now = [0.0]
-    read = worker.OfferPool(keep_seconds=100, clock=lambda: now[0])
-    two = SCRAPED.model_copy(update={"sku": "2"})
-    read.add([SCRAPED, two], [])
-
-    now[0] = 60
-    cheaper = SCRAPED.model_copy(update={"price": Decimal(5)})
-    read.add([cheaper], [])
-    assert read.offers() == [cheaper, two]
-
-    now[0] = 120
-    assert read.offers() == [cheaper]  # no round has read the other one since
-    read.add([SCRAPED.model_copy(update={"price": Decimal(100)})], [])
-    assert read.offers() == []  # back at its regular price
-
-
-def test_the_pool_remembers_a_record_low_until_the_price_moves_again() -> None:
-    read = pool()
-    low = PriceChange(product=CONTRACT, old_price=Decimal(20), sku="1", record_low=True)
-
-    read.add([SCRAPED], [low])
-    read.add([SCRAPED], [])
-    assert read.record_lows() == frozenset({("plazavea", "1")})
-
-    read.add([SCRAPED], [rise(10, 40)])
-    assert read.record_lows() == frozenset()
 
 
 def told_to_subscribers(notifier: RecordingNotifier) -> list[tuple[int, int | None, str]]:
@@ -1063,7 +863,7 @@ async def test_a_topic_fill_waits_for_the_batch_that_is_being_published(
     monkeypatch.setattr(worker, "backfill_topic", backfill_topic)
     notifier = GatedNotifier()
     batch = asyncio.create_task(
-        worker.publish_batch(notifier, (CHAT,), [SCRAPED], DROPPED, worker.DropBudget(8))
+        worker.publish_batch(notifier, (CHAT,), [SCRAPED], [DROP], worker.DropBudget(8))
     )
     await notifier.first_send.wait()
     fill = asyncio.create_task(worker.fill_topic(notifier, (CHAT,), CHAT, THREAD))
@@ -1085,10 +885,10 @@ async def test_a_batch_that_fails_does_not_keep_publishing_locked(
     notifier = RecordingNotifier()
 
     with pytest.raises(RuntimeError):
-        await worker.publish_batch(notifier, (CHAT,), [SCRAPED], DROPPED, worker.DropBudget(8))
+        await worker.publish_batch(notifier, (CHAT,), [SCRAPED], [DROP], worker.DropBudget(8))
     await asyncio.wait_for(worker.fill_topic(notifier, (CHAT,), CHAT, THREAD), timeout=1)
 
-    assert notifier.topic_texts == [(CHAT, THREAD, digest_of(CONTRACT))]
+    assert notifier.topic_texts == [(CHAT, THREAD, offer_text(CONTRACT))]
 
 
 class FailsOnce:
@@ -1097,11 +897,11 @@ class FailsOnce:
     def __init__(self) -> None:
         self.calls = 0
 
-    async def handle(self, command: SyncProductsCommand) -> SyncResult:
+    async def handle(self, _command: SyncProductsCommand) -> list[PriceChange]:
         self.calls += 1
         if self.calls == 1:
             raise RuntimeError("database blinked")
-        return SyncResult(changes=[], created=frozenset((p.store, p.sku) for p in command.products))
+        return []
 
 
 async def test_a_batch_that_fails_costs_that_batch_and_not_the_round(
@@ -1502,7 +1302,7 @@ async def test_a_round_ends_while_its_messages_are_still_going_out(
 ) -> None:
     round_with(monkeypatch)
     notifier = GatedNotifier()
-    pub = worker.Publisher(notifier, (CHAT,), budget(), pool())
+    pub = worker.Publisher(notifier, (CHAT,), budget())
     runner = asyncio.create_task(pub.run())
 
     read = await asyncio.wait_for(worker.scrape_round(worker.STORES, pub), timeout=1)
@@ -1525,7 +1325,7 @@ async def test_a_batch_that_fails_to_publish_does_not_stop_the_publisher(
         _notifier: Notifier,
         _allowed: Sequence[int],
         products: Sequence[ScrapedProduct],
-        _synced: SyncResult,
+        _changes: Sequence[PriceChange],
         _drops: worker.DropBudget,
     ) -> tuple[int, int]:
         calls.append(len(products))
@@ -1534,12 +1334,12 @@ async def test_a_batch_that_fails_to_publish_does_not_stop_the_publisher(
         return 3, 1
 
     monkeypatch.setattr(worker, "publish_batch", flaky)
-    pub = worker.Publisher(RecordingNotifier(), (), budget(), pool())
+    pub = worker.Publisher(RecordingNotifier(), (), budget())
     runner = asyncio.create_task(pub.run())
     failed: list[int] = []
     counts = Counter[str]()
     for _ in range(2):
-        pub.submit(worker.PublishBatch([SCRAPED], SyncResult(changes=[]), counts, failed))
+        pub.submit(worker.PublishBatch([SCRAPED], [], counts, failed))
     await asyncio.wait_for(pub.drain(), timeout=1)
     runner.cancel()
 
